@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { SkillDefinition } from '@skill-mahjong/cards'
-import { categoryMarks, rarityStyles, typeNames } from '../lib/cards'
+import { cardClass, cardScope, rarityStyles, typeNames } from '../lib/cards'
 
 defineProps<{ card: SkillDefinition }>()
 </script>
@@ -8,9 +8,9 @@ defineProps<{ card: SkillDefinition }>()
 <template>
   <div class="skill-info">
     <div class="skill-banner" :data-rarity="rarityStyles[card.rarity]">
-      <span class="detail-glyph" aria-hidden="true">{{ categoryMarks[card.category] }}</span>
+      <span class="detail-glyph" aria-hidden="true">{{ cardClass(card) }}</span>
       <div>
-        <p class="card-meta">{{ card.id }} · {{ card.category }} · {{ card.rarity }}</p>
+        <p class="card-meta">{{ card.id }} · {{ cardClass(card) }} · {{ { 自: '自身', 单: '单体', 全: '全场' }[cardScope(card)] }} · {{ card.rarity }}</p>
         <p>{{ card.description }}</p>
       </div>
     </div>

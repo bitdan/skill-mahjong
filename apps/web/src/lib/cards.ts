@@ -48,11 +48,63 @@ export function shortRule(card: SkillDefinition): string {
 }
 
 export const categoryMarks: Record<SkillDefinition['category'], string> = {
-  信息操控: '观',
+  信息操控: '窥',
   牌面操控: '换',
-  行动控制: '令',
-  反制与复制: '逆',
-  混沌: '变',
+  行动控制: '控',
+  反制与复制: '反',
+  混沌: '命',
+}
+
+// 视觉改版期间，把 v0.1 卡表临时映射到 v0.2 的七类与范围（见 docs/card-design.md）。
+// 卡表 v0.2 落地后，类别与范围应改由 packages/cards 直接提供。
+export type CardClass = '窥' | '换' | '控' | '咒' | '反' | '命' | '蓄'
+export type CardScope = '自' | '单' | '全'
+
+export const cardClasses: readonly CardClass[] = ['窥', '换', '控', '咒', '反', '命', '蓄']
+export const cardScopes: readonly CardScope[] = ['自', '单', '全']
+
+const interimLayout: Readonly<Record<string, readonly [CardClass, CardScope]>> = {
+  '01': ['窥', '单'], '02': ['窥', '自'], '03': ['窥', '单'], '04': ['窥', '自'],
+  '05': ['窥', '单'], '06': ['窥', '单'], '07': ['窥', '全'], '08': ['窥', '全'],
+  '09': ['换', '单'], '10': ['换', '自'], '11': ['换', '单'], '12': ['换', '自'],
+  '13': ['换', '单'], '14': ['换', '自'], '15': ['换', '单'], '16': ['换', '自'],
+  '17': ['控', '单'], '18': ['控', '单'], '19': ['控', '全'], '20': ['控', '单'],
+  '21': ['控', '全'], '22': ['窥', '单'], '23': ['控', '全'], '24': ['控', '单'],
+  '25': ['反', '自'], '26': ['反', '单'], '27': ['反', '单'], '28': ['反', '单'],
+  '29': ['反', '单'], '30': ['反', '单'], '31': ['反', '单'], '32': ['反', '自'],
+  '33': ['换', '全'], '34': ['换', '全'], '35': ['换', '全'], '36': ['控', '全'],
+  '37': ['反', '全'], '38': ['命', '自'], '39': ['换', '全'], '40': ['命', '自'],
+}
+
+export function cardClass(card: SkillDefinition): CardClass {
+  return interimLayout[card.id]?.[0] ?? (categoryMarks[card.category] as CardClass)
+}
+
+export function cardScope(card: SkillDefinition): CardScope {
+  return interimLayout[card.id]?.[1] ?? '单'
+}
+
+export type CardKind = 'active' | 'sustained' | 'response'
+
+export function cardKind(card: SkillDefinition): CardKind {
+  if (card.type === 'response') return 'response'
+  if (card.type === 'sustained') return 'sustained'
+  return 'active'
+}
+
+const timingLabels: Readonly<Record<string, string>> = {
+  自己出牌前: '出牌前',
+  自己摸牌前: '摸牌前',
+  自己回合开始: '回合开始',
+  '自己摸牌后、出牌前': '摸牌后',
+  他人摸牌前: '他人摸牌前',
+  '上回合结束后、下一次摸牌前': '回合之间',
+}
+
+export function timingLabel(card: SkillDefinition): string {
+  if (card.type === 'response') return '响应 · 随时'
+  const timing = timingLabels[card.timing] ?? (card.timing.startsWith('自己回合') ? '自己回合' : card.timing)
+  return card.type === 'sustained' ? `${timing} · 持续` : timing
 }
 
 export const rarityStyles: Record<SkillDefinition['rarity'], string> = {

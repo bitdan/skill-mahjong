@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { cards, type SkillDefinition } from '@skill-mahjong/cards'
 import type { PoolConfig } from '@skill-mahjong/shared'
 import { configuredCopies, editablePool, poolNames, poolSize } from '../lib/pool'
+import { cardClass, cardClasses, cardScope, cardScopes } from '../lib/cards'
 import SkillCard from './SkillCard.vue'
 import SkillInfo from './SkillInfo.vue'
 import ModalDialog from './ModalDialog.vue'
@@ -12,12 +13,14 @@ const props = defineProps<{ minCards: number, readOnly?: boolean }>()
 const query = ref('')
 const category = ref('')
 const rarity = ref('')
+const scope = ref('')
 const selected = ref<SkillDefinition>()
-const categories = [...new Set(cards.map((card) => card.category))]
+const categories = cardClasses.filter((entry) => cards.some((card) => cardClass(card) === entry))
 const rarities = [...new Set(cards.map((card) => card.rarity))]
 const visible = computed(() => cards.filter((card) => {
   const search = query.value.trim()
-  return (!category.value || category.value === card.category) &&
+  return (!category.value || category.value === cardClass(card)) &&
+    (!scope.value || scope.value === cardScope(card)) &&
     (!rarity.value || rarity.value === card.rarity) &&
     (!search || `${card.id} ${card.name} ${card.timing} ${card.description}`.includes(search))
 }))
@@ -50,6 +53,9 @@ watch(() => props.readOnly, () => { selected.value = undefined })
       <label class="field">搜索技能<input v-model="query" type="search" placeholder="名称、编号或效果" /></label>
       <label class="field">类别<select v-model="category">
         <option value="">全部类别</option><option v-for="entry in categories" :key="entry">{{ entry }}</option>
+      </select></label>
+      <label class="field">范围<select v-model="scope">
+        <option value="">全部范围</option><option v-for="entry in cardScopes" :key="entry">{{ entry }}</option>
       </select></label>
       <label class="field">品质<select v-model="rarity">
         <option value="">全部品质</option><option v-for="entry in rarities" :key="entry">{{ entry }}</option>

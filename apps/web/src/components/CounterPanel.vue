@@ -81,7 +81,7 @@ async function pass() {
 <template>
   <section class="panel reaction-panel flow" aria-labelledby="pending-title">
     <div class="section-heading">
-      <div><h2 id="pending-title">技能响应</h2><p>{{ actor }}使用了「{{ pendingName }}」。</p></div>
+      <div><h2 id="pending-title">还有人反制吗？</h2><p>{{ actor }}使用了「{{ pendingName }}」。</p></div>
       <strong class="timer" :aria-label="`剩余 ${remaining} 秒`">{{ remaining }}秒</strong>
     </div>
     <p v-if="details.length">{{ details.join(' · ') }}</p>

@@ -15,8 +15,8 @@ export default defineConfig({
         lang: 'zh-CN',
         start_url: '/',
         display: 'standalone',
-        theme_color: '#0c121b',
-        background_color: '#0c121b',
+        theme_color: '#0e2a22',
+        background_color: '#0e2a22',
         icons: [
           { src: 'tile-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
           { src: 'tile-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },

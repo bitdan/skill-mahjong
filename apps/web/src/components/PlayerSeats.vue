@@ -19,7 +19,13 @@ const players = computed(() => tablePositions.map(({ position, label, offset }) 
 <template>
   <div class="seat-table">
     <ul class="seats" aria-label="牌桌座位，自己的位置在下方">
-      <li class="table-center" aria-hidden="true"></li>
+      <li class="table-center" aria-hidden="true">
+        <template v-if="room.game">
+          <span class="pile"><span class="pile-back"></span>牌堆 {{ room.game.deckCount }}</span>
+          <span class="pile"><span class="pile-discard"></span>弃牌 {{ room.game.discardCount }}</span>
+        </template>
+        <span v-else class="table-code"><small>房号</small>{{ room.code }}</span>
+      </li>
       <li
         v-for="{ seat, position, label, player } in players"
         :key="seat"
@@ -30,6 +36,9 @@ const players = computed(() => tablePositions.map(({ position, label, offset }) 
         <span class="seat-position"><span class="seat-wind">{{ seatNames[seat] }}位</span>{{ label }}</span>
         <strong>{{ player?.nickname ?? '空座' }}</strong>
         <span v-if="seat === room.hostSeat" class="seat-host">房主</span>
+        <span v-if="room.game && player && position !== 'self'" class="seat-backs" :aria-label="`${player.cardCount} 张技能牌`">
+          <span v-for="index in Math.min(player.cardCount, 6)" :key="index" class="seat-back"></span>
+        </span>
         <span class="seat-meta" :class="{ online: player?.connected }">
           {{ player ? (room.game ? `${player.cardCount} 张 · ` : '') + (player.connected ? '在线' : '离线') : '等待入座' }}
         </span>
