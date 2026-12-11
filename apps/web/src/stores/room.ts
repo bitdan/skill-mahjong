@@ -161,7 +161,13 @@ export const useRoomStore = defineStore('room', () => {
     if (socket) { link.value = 'connecting'; socket.connect(); return }
     const session = identity.value
     link.value = 'connecting'
-    socket = io({ auth: { roomCode: session.roomCode, token: session.token }, autoConnect: false })
+    // 先直接走 WebSocket，省掉长轮询再升级的几次往返；网络不让走 WebSocket 时自动退回长轮询
+    socket = io({
+      auth: { roomCode: session.roomCode, token: session.token },
+      autoConnect: false,
+      transports: ['websocket', 'polling'],
+      tryAllTransports: true,
+    })
     socket.on('connect', () => {
       window.clearTimeout(retryTimeout)
       retryTimeout = undefined

@@ -193,6 +193,9 @@ export function createServer({ store, logger = true, trustProxy, publicOrigin, w
       setHeaders(response, absolutePath) {
         if (absolutePath.endsWith('index.html') || absolutePath.endsWith('sw.js')) {
           response.setHeader('cache-control', 'no-cache')
+        } else if (/[\\/]assets[\\/]/.test(absolutePath)) {
+          // 文件名带内容哈希，内容变了名字就变，可以放心长期缓存
+          response.setHeader('cache-control', 'public, max-age=31536000, immutable')
         } else {
           response.setHeader('cache-control', 'public, max-age=0')
         }

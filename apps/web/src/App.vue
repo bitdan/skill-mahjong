@@ -9,6 +9,13 @@ const offlineReady = ref(false)
 registerSW({
   immediate: true,
   onOfflineReady() { offlineReady.value = true },
+  // 装到桌面的 App 常常一直开着不刷新：回到前台和每 30 分钟各检查一次新版本，有就自动切换
+  onRegisteredSW(_url, registration) {
+    if (!registration) return
+    const check = () => { if (navigator.onLine) void registration.update().catch(() => undefined) }
+    window.setInterval(check, 30 * 60 * 1000)
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check() })
+  },
 })
 
 // 浏览器支持安装时（Chrome、Edge、三星浏览器等）直接弹出系统安装框；
