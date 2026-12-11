@@ -1,0 +1,35 @@
+services:
+  app:
+    build: .
+    init: true
+    environment:
+      DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgresql://skill_mahjong_dev:skill_mahjong_dev@postgres:5432/skill_mahjong}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-}
+      TRUST_PROXY: ${TRUST_PROXY:-}
+    ports:
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  postgres:
+    image: postgres:17-alpine
+    profiles: [local-db]
+    environment:
+      POSTGRES_DB: skill_mahjong
+      POSTGRES_USER: skill_mahjong_dev
+      POSTGRES_PASSWORD: skill_mahjong_dev
+    ports:
+      - "127.0.0.1:${DEV_PG_PORT:-55438}:5432"
+    volumes:
+      - postgres-dev:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "skill_mahjong_dev", "-d", "skill_mahjong"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  postgres-dev:

@@ -1,0 +1,279 @@
+import { defineStore } from 'pinia'
+import { computed, ref, shallowRef } from 'vue'
+import { io, type Socket } from 'socket.io-client'
+import type { Command, RoomAction, RoomSettings, RoomSnapshot, Seat, SnapshotAck } from '@skill-mahjong/shared'
+import { newId } from '../lib/id'
+
+const storageKey = 'skill-mahjong-seats-v1'
+
+interface Identity { roomCode: string, token: string }
+interface Admission extends Identity { snapshot: RoomSnapshot }
+interface ServerEvents { snapshot: (snapshot: RoomSnapshot) => void }
+interface ClientEvents { command: (command: Command, respond: (ack: SnapshotAck) => void) => void }
+
+class RequestError extends Error {
+  readonly status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
+
+function savedIdentities(): Identity[] {
+  try {
+    const data: unknown = JSON.parse(localStorage.getItem(storageKey) ?? '[]')
+    if (Array.isArray(data)) return data.filter((record: unknown): record is Identity =>
+      !!record && typeof record === 'object' && 'roomCode' in record && 'token' in record &&
+      typeof record.roomCode === 'string' && typeof record.token === 'string')
+  } catch { /* The room can still be used for the current page session. */ }
+  return []
+}
+
+function responseMessage(value: unknown): string | undefined {
+  if (typeof value === 'string') return value
+  if (!value || typeof value !== 'object') return undefined
+  if ('message' in value && typeof value.message === 'string') return value.message
+  if ('error' in value) return responseMessage(value.error)
+  return undefined
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`/api/rooms${path}`, {
+    cache: 'no-store', signal: AbortSignal.timeout(8000), ...init,
+  })
+  const data: unknown = await response.json().catch(() => undefined)
+  if (!response.ok || (data && typeof data === 'object' && 'ok' in data && data.ok === false)) {
+    throw new RequestError(responseMessage(data) ?? '房间暂时无法访问。', response.status)
+  }
+  return data as T
+}
+
+export const useRoomStore = defineStore('room', () => {
+  const remembered = shallowRef(savedIdentities())
+  const identity = shallowRef<Identity | undefined>(remembered.value[0])
+  const snapshot = shallowRef<RoomSnapshot>()
+  const error = ref('')
+  const network = ref(navigator.onLine)
+  const link = ref<'idle' | 'connecting' | 'syncing' | 'connected' | 'disconnected' | 'invalid'>('idle')
+  const busy = ref(false)
+  const serverOffset = ref(0)
+  const canSend = computed(() => network.value && link.value === 'connected' && !!snapshot.value && !busy.value)
+  let socket: Socket<ServerEvents, ClientEvents> | undefined
+  let syncSequence = 0
+  let wantConnection = false
+  let retryTimeout: number | undefined
+  let retryDelay = 500
+
+  let unconfirmed: Command | undefined
+
+  function remember(code: string, updated?: Identity) {
+    const recent = [...remembered.value, ...savedIdentities()]
+    const byRoom = new Map(recent.map((entry) => [entry.roomCode, entry]))
+    byRoom.delete(code)
+    remembered.value = [...(updated ? [updated] : []), ...byRoom.values()]
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(remembered.value))
+    } catch { /* The current page still retains its seat. */ }
+  }
+
+  function hasIdentity(code: string): boolean {
+    return identity.value?.roomCode === code || remembered.value.some((entry) => entry.roomCode === code)
+  }
+
+  function accept(next: RoomSnapshot) {
+    if (next.code !== identity.value?.roomCode || (snapshot.value && next.revision < snapshot.value.revision)) return
+    if (!snapshot.value || next.revision > snapshot.value.revision || next.serverNow >= snapshot.value.serverNow) {
+      snapshot.value = next
+      serverOffset.value = next.serverNow - Date.now()
+    }
+  }
+
+  function closeSocket() {
+    ++syncSequence
+    window.clearTimeout(retryTimeout)
+    retryTimeout = undefined
+    retryDelay = 500
+    socket?.removeAllListeners()
+    socket?.disconnect()
+    socket = undefined
+    link.value = 'idle'
+    busy.value = false
+  }
+
+  function retryConnection() {
+    if (retryTimeout !== undefined || !wantConnection || !network.value) return
+    retryTimeout = window.setTimeout(() => {
+      retryTimeout = undefined
+      if (wantConnection && network.value) connect()
+    }, retryDelay)
+    retryDelay = Math.min(retryDelay * 2, 4000)
+  }
+
+  async function sync() {
+    const session = identity.value
+    if (!session || !socket?.connected || !network.value) return
+    const sequence = ++syncSequence
+    link.value = 'syncing'
+    try {
+      const result = await request<{ ok: true, snapshot: RoomSnapshot }>(`/${encodeURIComponent(session.roomCode)}`, {
+        headers: { Authorization: `Bearer ${session.token}` },
+      })
+      if (sequence !== syncSequence || session !== identity.value) return
+      accept(result.snapshot)
+      link.value = socket?.connected ? 'connected' : 'disconnected'
+      error.value = ''
+    } catch (cause) {
+      if (sequence !== syncSequence || session !== identity.value) return
+      if (cause instanceof RequestError && [401, 403, 404].includes(cause.status)) {
+        link.value = 'invalid'
+        snapshot.value = undefined
+        error.value = '这个房间或座位凭证已失效，请重新加入。'
+      } else {
+        link.value = 'disconnected'
+        error.value = '同步房间失败，请重试。'
+      }
+    }
+  }
+
+  function connect() {
+    wantConnection = true
+    if (!identity.value || !network.value) return
+    if (socket?.connected) { void sync(); return }
+    if (socket) { link.value = 'connecting'; socket.connect(); return }
+    const session = identity.value
+    link.value = 'connecting'
+    socket = io({ auth: { roomCode: session.roomCode, token: session.token }, autoConnect: false })
+    socket.on('connect', () => {
+      window.clearTimeout(retryTimeout)
+      retryTimeout = undefined
+      retryDelay = 500
+      error.value = ''
+      void sync()
+    })
+    socket.on('snapshot', accept)
+    socket.on('disconnect', (reason) => {
+      ++syncSequence
+      link.value = 'disconnected'
+      if (reason === 'io server disconnect') retryConnection()
+    })
+    socket.on('connect_error', (cause) => {
+      const data: unknown = 'data' in cause ? cause.data : undefined
+      if (data && typeof data === 'object' && 'code' in data && data.code === 'unauthorized') {
+        link.value = 'invalid'
+        snapshot.value = undefined
+        error.value = '这个房间或座位凭证已失效，请重新加入。'
+      } else {
+        link.value = 'disconnected'
+        error.value = responseMessage(data) ?? '无法连接房间。恢复网络后可重试。'
+        if (data && typeof data === 'object' && 'code' in data && data.code === 'server_unavailable') retryConnection()
+      }
+    })
+    socket.connect()
+  }
+
+  function open(code: string) {
+    if (identity.value?.roomCode !== code) {
+      const saved = remembered.value.find((entry) => entry.roomCode === code)
+      if (!saved) return
+      closeSocket()
+      unconfirmed = undefined
+      snapshot.value = undefined
+      error.value = ''
+      identity.value = saved
+      remember(code, saved)
+    }
+    connect()
+  }
+
+  function suspend() {
+    wantConnection = false
+    closeSocket()
+  }
+
+  async function enter(nickname: string, roomCode: string, settings?: RoomSettings, seat?: Seat) {
+    if (busy.value || !network.value) return undefined
+    busy.value = true
+    error.value = ''
+    try {
+      const session = await request<Admission>(roomCode ? `/${encodeURIComponent(roomCode)}/join` : '', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nickname, ...(settings ? { settings } : {}), ...(seat !== undefined ? { seat } : {}) }),
+      })
+      closeSocket()
+      unconfirmed = undefined
+      snapshot.value = undefined
+      identity.value = { roomCode: session.roomCode, token: session.token }
+      remember(session.roomCode, identity.value)
+      accept(session.snapshot)
+      connect()
+      return session.roomCode
+    } catch (cause) {
+      error.value = cause instanceof RequestError ? cause.message : '无法访问服务器，请稍后重试。'
+    } finally {
+      busy.value = false
+    }
+    return undefined
+  }
+
+  async function send(action: RoomAction) {
+    const current = snapshot.value
+    const connection = socket
+    if (!canSend.value || !current || !connection?.connected) return false
+    busy.value = true
+    error.value = ''
+    try {
+      const gameId = current.game?.id ?? null
+      const retry = unconfirmed?.gameId === gameId && JSON.stringify(unconfirmed.action) === JSON.stringify(action) ? unconfirmed : undefined
+      const command: Command = retry ?? { actionId: newId(), gameId, revision: current.revision, action }
+      unconfirmed = command
+      const result = await connection.timeout(5000).emitWithAck('command', command).catch((error: unknown) => {
+        if (!connection.connected || socket !== connection) throw error
+        return connection.timeout(3500).emitWithAck('command', command)
+      })
+      if (socket !== connection) return false
+      unconfirmed = undefined
+      if (result.snapshot) accept(result.snapshot)
+      if (!result.ok) {
+        error.value = responseMessage(result) ?? '操作未通过，请确认当前状态后再试。'
+        if (!result.snapshot) await sync()
+      }
+      return result.ok
+    } catch {
+      if (socket === connection) {
+        await sync()
+        error.value = '服务器未及时确认。请检查最新状态，再尝试操作。'
+      }
+      return false
+    } finally {
+      if (socket === connection) busy.value = false
+    }
+  }
+
+  function depart() {
+    suspend()
+    if (identity.value) remember(identity.value.roomCode)
+    identity.value = remembered.value[0]
+    snapshot.value = undefined
+    error.value = ''
+    unconfirmed = undefined
+  }
+
+  function onConnectivityChange() {
+    network.value = navigator.onLine
+    if (network.value && wantConnection) connect()
+    else if (!network.value && socket) {
+      ++syncSequence
+      socket.disconnect()
+      link.value = 'disconnected'
+    }
+  }
+
+  window.addEventListener('offline', onConnectivityChange)
+  window.addEventListener('online', onConnectivityChange)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && wantConnection) connect()
+  })
+
+  return { identity, snapshot, error, network, link, busy, canSend, serverOffset, hasIdentity, connect, open, suspend, enter, send, depart }
+})
