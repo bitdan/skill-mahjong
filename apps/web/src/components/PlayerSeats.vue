@@ -22,6 +22,9 @@ const players = computed(() => tablePositions.map(({ position, label, offset }) 
   const marks = game?.status === 'finished' ? [] : (game?.effects ?? [])
     .filter((effect) => effect.targets.includes(seat) && effect.targets.length === 1)
     .map((effect) => ({ id: effect.id, name: getCard(effect.skillId)?.name ?? effect.skillId }))
+    // 简单模式：手动摆在这个人面前的牌
+    .concat((game?.placed ?? []).filter((entry) => entry.seat === seat)
+      .map((entry) => ({ id: entry.id, name: getCard(entry.skillId)?.name ?? entry.skillId })))
   const faceUp = position === 'self' ? [] : (game?.revealedHands?.[seat] ?? [])
     .map((card) => getCard(card.skillId)?.name ?? card.skillId)
   return { seat, position, label, marks, faceUp, player: props.room.players.find((player) => player.seat === seat) }

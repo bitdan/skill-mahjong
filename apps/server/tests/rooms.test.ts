@@ -40,7 +40,7 @@ async function post(path: string, body: object) {
 }
 
 // 默认关掉天象，让发牌张数和杠牌奖励可预测。
-async function roomOfFour(settings: object = { ...defaultSettings, omens: false }): Promise<Session[]> {
+async function roomOfFour(settings: object = { ...defaultSettings, mode: 'full', omens: false }): Promise<Session[]> {
   const created = await post('rooms', { nickname: '东家', settings })
   expect(created.status).toBe(201)
   const host = await created.json() as Session
@@ -192,6 +192,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL rooms over HTTP and Socket.IO', () => 
   test('recovers a submitted pass and commits a single timeout after restart', async () => {
     const sessions = await roomOfFour({
       ...defaultSettings,
+      mode: 'full',
       omens: false,
       pool: { mode: 'custom', copies: { '07': 20, '27': 20, '31': 20 } },
       counterSeconds: 3,
@@ -211,10 +212,12 @@ describe.skipIf(!databaseUrl)('PostgreSQL rooms over HTTP and Socket.IO', () => 
       cards.splice(cards.findIndex((card) => card.skillId === skillId), 1)[0]!))
     state.deck = cards
     await pool.query('UPDATE games SET state = $1 WHERE id = $2', [state, gameId])
-    const beforeDraw = await socketSnapshot(host.client)
-    const advanced = await command(host.client, beforeDraw, { type: 'advance' })
-    expect(advanced.ok).toBe(true)
     const ready = await socketSnapshot(host.client)
+    // 推进回合只允许轮到的人或房主
+    const bystander = await connect(sessions[3]!)
+    const refused = await command(bystander.client, bystander.snapshot, { type: 'advance' })
+    expect(refused).toMatchObject({ ok: false, code: 'not_your_turn' })
+    bystander.client.disconnect()
     const card = ready.game!.hand.find((entry) => entry.skillId === '07')!
     const played = await command(host.client, ready, {
       type: 'play',

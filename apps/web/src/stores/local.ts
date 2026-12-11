@@ -74,13 +74,9 @@ export const useLocalStore = defineStore('local', () => {
   }
 
   async function draw() {
-    if (!save.value || !canDraw.value || !save.value.revealed) return
+    if (!save.value || !canDraw.value) return
     const { state, drawn } = takeCards(save.value.deck, 0, 1)
-    if (drawn[0]) await setSave({ ...save.value, deck: state, lastDrawnId: drawn[0].instanceId, revealed: false })
-  }
-
-  async function reveal() {
-    if (save.value && !saving.value && !save.value.revealed) await setSave({ ...save.value, revealed: true })
+    if (drawn[0]) await setSave({ ...save.value, deck: state, lastDrawnId: drawn[0].instanceId, revealed: true })
   }
 
   async function discard(instanceId: string) {
@@ -94,5 +90,5 @@ export const useLocalStore = defineStore('local', () => {
     })
   }
 
-  return { pool, save, loading, saving, saveError, handLimit, hand, canDraw, load, setPool, start, draw, reveal, discard }
+  return { pool, save, loading, saving, saveError, handLimit, hand, canDraw, load, setPool, start, draw, discard }
 })

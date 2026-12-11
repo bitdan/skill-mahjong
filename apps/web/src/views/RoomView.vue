@@ -5,6 +5,7 @@ import ModalDialog from '../components/ModalDialog.vue'
 import PlayerSeats from '../components/PlayerSeats.vue'
 import RoomLobby from '../components/RoomLobby.vue'
 import RoomGame from '../components/RoomGame.vue'
+import SimpleTable from '../components/SimpleTable.vue'
 import { useRoomStore } from '../stores/room'
 
 const route = useRoute()
@@ -59,6 +60,7 @@ async function rejoin() {
       <template v-if="current">
         <PlayerSeats :room="current" />
         <RoomLobby v-if="!current.game" :snapshot="current" />
+        <SimpleTable v-else-if="current.game.mode === 'simple'" :key="`simple-${current.game.id}`" :snapshot="current" :game="current.game" />
         <RoomGame v-else :key="current.game.id" :snapshot="current" :game="current.game" />
       </template>
       <div class="actions">

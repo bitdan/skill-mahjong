@@ -1,7 +1,7 @@
 import { getCard } from '@skill-mahjong/cards'
 import type {
   ActiveEffect, CardInstance, ConfirmationView, Direction, GameLog, GameResult, GameStatus,
-  OmenId, Phase, PlayOptions, RoomSettings, Seat,
+  OmenId, PlayOptions, RoomSettings, Seat, ShownCard,
 } from '@skill-mahjong/shared'
 import type { DeckState } from './deck.ts'
 
@@ -73,8 +73,6 @@ export interface GameState extends DeckState {
   status: GameStatus
   currentSeat: Seat
   direction: Direction
-  phase: Phase
-  drewTile: boolean
   turn: number
   rounds: number
   completedTurns: number
@@ -92,6 +90,9 @@ export interface GameState extends DeckState {
   logs: GameLog[]
   winner: Seat | null
   result: GameResult | null
+  // 简单模式：摆在某人面前的牌、最近一次公开打出的牌
+  placed: { id: string; card: CardInstance; seat: Seat; by: Seat }[]
+  lastShown: ShownCard | null
 }
 
 const seatNames = ['东', '南', '西', '北'] as const

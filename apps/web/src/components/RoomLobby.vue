@@ -2,7 +2,7 @@
 import { computed, ref, shallowRef } from 'vue'
 import QrcodeVue from 'qrcode.vue'
 import { getOmen, omens } from '@skill-mahjong/cards'
-import { roomSettingsSchema, type RoomSettings, type RoomSnapshot } from '@skill-mahjong/shared'
+import { roomSettingsSchema, type GameMode, type RoomSettings, type RoomSnapshot } from '@skill-mahjong/shared'
 import { useRoomStore } from '../stores/room'
 import { poolNames, poolSize } from '../lib/pool'
 import PoolEditor from './PoolEditor.vue'
@@ -27,6 +27,23 @@ const numberFields = [
   { key: 'claimBonus', label: '被碰杠补牌数', min: 0, max: 4 },
   { key: 'bonusEveryRounds', label: '每隔几圈补牌（0 为关闭）', min: 0, max: 20 },
 ] as const
+const modes: { id: GameMode, name: string, summary: string }[] = [
+  { id: 'simple', name: '简单模式', summary: '只负责发牌、摸牌和公开出牌，规则由大家线下判断。' },
+  { id: 'full', name: '完整模式', summary: 'App 当裁判：跟踪回合、反制窗口和技能结算。' },
+]
+const mode = computed(() => modes.find((entry) => entry.id === props.snapshot.settings.mode) ?? modes[0]!)
+// 简单模式只用得到起手张数，其余是完整模式的规则参数
+const visibleFields = computed(() => props.snapshot.settings.mode === 'simple'
+  ? numberFields.filter((field) => field.key === 'initialCards')
+  : numberFields)
+const draftFields = computed(() => draft.value?.mode === 'simple'
+  ? numberFields.filter((field) => field.key === 'initialCards')
+  : numberFields)
+
+async function setMode(next: GameMode) {
+  if (next === props.snapshot.settings.mode) return
+  await room.send({ type: 'configure', settings: { ...props.snapshot.settings, mode: next } })
+}
 const omenLabel = computed(() => {
   const { omens: enabled, fixedOmen } = props.snapshot.settings
   if (!enabled) return '关闭'
@@ -86,9 +103,13 @@ async function saveSettings() {
     </section>
     <section class="panel flow">
       <h2>牌桌设置</h2>
+      <div v-if="isHost" class="mode-switch" role="radiogroup" aria-label="对局模式">
+        <button v-for="entry in modes" :key="entry.id" type="button" role="radio" :aria-checked="entry.id === mode.id" :class="{ active: entry.id === mode.id }" :disabled="!room.canSend" @click="setMode(entry.id)">{{ entry.name }}</button>
+      </div>
+      <p class="muted">{{ isHost ? mode.summary : `${mode.name}：${mode.summary}` }}</p>
       <dl class="details">
         <dt>牌池</dt><dd>{{ poolNames[snapshot.settings.pool.mode] }} · {{ poolSize(snapshot.settings.pool) }} 张</dd>
-        <template v-for="field in numberFields" :key="field.key">
+        <template v-for="field in visibleFields" :key="field.key">
           <dt>{{ field.label }}</dt><dd>{{ snapshot.settings[field.key] ?? 0 }}</dd>
         </template>
         <dt>天象牌</dt><dd>{{ omenLabel }}</dd>
@@ -102,7 +123,7 @@ async function saveSettings() {
     <ModalDialog v-if="draft" title="调整牌桌设置" @dismiss="draft = undefined">
       <form class="flow" @submit.prevent="saveSettings">
         <div class="settings-grid">
-          <label v-for="field in numberFields" :key="field.key" class="field">{{ field.label }}
+          <label v-for="field in draftFields" :key="field.key" class="field">{{ field.label }}
             <input type="number" :value="draft[field.key]" :min="field.min" :max="field.max" step="1" required @input="draft = { ...draft!, [field.key]: ($event.target as HTMLInputElement).valueAsNumber }" />
           </label>
         </div>

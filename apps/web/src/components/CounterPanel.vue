@@ -81,7 +81,12 @@ async function pass() {
 </script>
 
 <template>
-  <section class="panel reaction-panel flow" aria-labelledby="pending-title">
+  <!-- 手里没有能接的反制牌：只显示一行状态，不打断线下牌局 -->
+  <p v-if="!options.length" class="notice counter-strip" role="status">
+    <span>{{ actor }}使用了「{{ pendingName }}」<template v-if="targets">，目标{{ targets }}</template><template v-if="chain.length">，已被反制 {{ chain.length }} 层</template>。</span>
+    <strong :key="pending.deadline" class="timer" :aria-label="`剩余 ${remaining} 秒`">{{ remaining }}秒</strong>
+  </p>
+  <section v-else class="panel reaction-panel flow" aria-labelledby="pending-title">
     <div class="section-heading">
       <div><h2 id="pending-title">还有人反制吗？</h2><p>{{ actor }}使用了「{{ pendingName }}」。</p></div>
       <strong :key="pending.deadline" class="timer" :aria-label="`剩余 ${remaining} 秒`">{{ remaining }}秒</strong>
@@ -91,9 +96,8 @@ async function pass() {
       <li v-for="link in chain" :key="link.key"><span class="chain-layer">{{ link.layer }}</span>{{ link.text }}</li>
     </ol>
     <p class="chain-outlook">{{ outlook }}</p>
-    <p class="muted">先暂停实体麻将操作。有人接牌，所有人重新计时。</p>
+    <p class="muted">有人接牌，所有人重新计时。</p>
     <p v-if="!remaining" class="muted" role="status">响应时间已到，等待结算。</p>
-    <p v-else-if="!options.length" class="muted">你没有能接的反制牌。</p>
     <template v-else>
       <p v-if="pending.myResponded" class="muted" role="status">你已表态不接；有人再接牌时可以重新出手。</p>
       <div class="actions">

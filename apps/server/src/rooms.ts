@@ -5,7 +5,7 @@ import type { Command, RoomAdmission, RoomSettings, RoomSnapshot, Seat, Snapshot
 import type { PostgresRoomStore, RoomRecord } from './store.ts'
 
 const codeAlphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
-const hostActions = new Set(['configure', 'start', 'restart', 'advance', 'awardKong', 'completeRound', 'resolveDispute', 'end'])
+const hostActions = new Set(['configure', 'start', 'restart', 'awardKong', 'completeRound', 'resolveDispute', 'end'])
 const simultaneousActions = new Set(['counter', 'pass', 'confirm'])
 
 export class RoomError extends Error {
@@ -196,6 +196,10 @@ export class RoomService {
           if (hostActions.has(action.type) && identity.seat !== next.hostSeat) {
             throw new RoomError('host_only', '只有房主可以执行此操作', 403)
           }
+          // 推进回合：轮到的玩家自己点，房主可以代点。
+          if (action.type === 'advance' && identity.seat !== next.hostSeat && identity.seat !== next.game?.currentSeat) {
+            throw new RoomError('not_your_turn', '只有轮到的玩家或房主可以推进回合', 403)
+          }
           const updated = this.apply(next, identity.seat, action)
           await tx.commit(updated, { actor: identity.seat, actionId, kind: action.type, commandDigest: contentDigest })
           return { next: updated, changed: true }
@@ -224,7 +228,8 @@ export class RoomService {
         break
       case 'start':
       case 'restart':
-        if (action.type === 'start' ? game !== null : game?.status !== 'finished') {
+        // 简单模式没有"结束本局"，房主随时可以重新洗牌开新一局
+        if (action.type === 'start' ? game !== null : game?.status !== 'finished' && game?.settings.mode !== 'simple') {
           throw new RoomError('invalid_room_state', '当前房间状态无法开局')
         }
         if (room.players.length !== seats.length) throw new RoomError('players_required', '需要四人入座才能开局')

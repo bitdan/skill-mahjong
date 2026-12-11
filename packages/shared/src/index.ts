@@ -26,7 +26,12 @@ export const poolSchema = z.discriminatedUnion('mode', [
   }),
 ])
 
+// full：App 当裁判，跟踪回合、反制和结算；simple：只发牌、摸牌、出牌，规则由大家线下判断
+export const gameModes = ['full', 'simple'] as const
+export type GameMode = typeof gameModes[number]
+
 export const roomSettingsSchema = z.strictObject({
+  mode: z.enum(gameModes).default('full'),
   pool: poolSchema,
   initialCards: z.number().int().min(0).max(10),
   handLimit: z.number().int().min(1).max(20),
@@ -49,10 +54,11 @@ export const roomSettingsSchema = z.strictObject({
 export type PoolConfig = z.infer<typeof poolSchema>
 export type RoomSettings = z.infer<typeof roomSettingsSchema>
 export const defaultSettings: RoomSettings = {
+  mode: 'simple',
   pool: { mode: 'classic' },
   initialCards: 2,
   handLimit: 4,
-  counterSeconds: 10,
+  counterSeconds: 6,
   activeLimit: 0,
   kongBonus: 1,
   claimBonus: 1,
@@ -94,7 +100,7 @@ const gameActions = [
   z.strictObject({ type: z.literal('expireWild'), effectId: identifier.optional() }),
   z.strictObject({
     type: z.literal('advance'), nextSeat: seatSchema.optional(),
-    claimed: z.boolean().optional(), replacementDraw: z.boolean().optional(),
+    claimed: z.boolean().optional(),
   }),
   z.strictObject({
     type: z.literal('awardKong'), seat: seatSchema, ordinal: z.number().int().min(1).max(4).optional(),
@@ -103,6 +109,12 @@ const gameActions = [
   z.strictObject({ type: z.literal('keepCard'), ...cardReference }),
   z.strictObject({ type: z.literal('triggerCurse'), effectId: identifier, seat: seatSchema }),
   z.strictObject({ type: z.literal('end'), winner: seatSchema.optional(), dealtIn: seatSchema.optional() }),
+  // 简单模式：公开打出、交给别人、从别人手里抽、摆到某人面前、收走面前的牌
+  z.strictObject({ type: z.literal('show'), ...cardReference, target: seatSchema.optional() }),
+  z.strictObject({ type: z.literal('give'), ...cardReference, seat: seatSchema }),
+  z.strictObject({ type: z.literal('take'), seat: seatSchema }),
+  z.strictObject({ type: z.literal('place'), ...cardReference, seat: seatSchema }),
+  z.strictObject({ type: z.literal('unplace'), placedId: identifier }),
 ] as const
 
 export const gameActionSchema = z.discriminatedUnion('type', gameActions)
@@ -123,7 +135,6 @@ export type Command = z.infer<typeof commandSchema>
 export type RoomAction = z.infer<typeof roomActionSchema>
 export type GameAction = z.infer<typeof gameActionSchema>
 
-export type Phase = 'before_draw' | 'after_draw' | 'after_discard'
 export type GameStatus = 'playing' | 'countering' | 'confirming' | 'finished'
 export type Direction = 1 | -1
 
@@ -195,13 +206,28 @@ export interface ConfirmationView {
   remainingSeats: Seat[]
 }
 
+// 简单模式里摆在某人面前的牌
+export interface PlacedCard {
+  id: string
+  skillId: string
+  seat: Seat
+  by: Seat
+}
+
+// 简单模式里最近一次公开打出的牌，用来在全桌弹出
+export interface ShownCard {
+  id: string
+  skillId: string
+  seat: Seat
+  target: Seat | null
+}
+
 export interface GameView {
   id: string
+  mode: GameMode
   status: GameStatus
   currentSeat: Seat
   direction: Direction
-  phase: Phase
-  drewTile: boolean
   turn: number
   rounds: number
   deckCount: number
@@ -224,6 +250,8 @@ export interface GameView {
   activeLimit: number
   result: GameResult | null
   revealedHands: CardInstance[][] | null
+  placed: PlacedCard[]
+  lastShown: ShownCard | null
 }
 
 export interface RoomSnapshot {

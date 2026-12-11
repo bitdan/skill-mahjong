@@ -11,6 +11,30 @@ const appUpdate = registerSW({
   onOfflineReady() { offlineReady.value = true },
 })
 
+// 浏览器支持安装时（Chrome、Edge、三星浏览器等）直接弹出系统安装框；
+// iPhone 不支持这个事件，只在 Safari 未安装时给出添加说明的入口。
+interface InstallPrompt extends Event { prompt: () => Promise<void> }
+const installPrompt = ref<InstallPrompt | null>(null)
+const standalone = window.matchMedia('(display-mode: standalone)').matches
+  || (navigator as Navigator & { standalone?: boolean }).standalone === true
+const showIosHint = !standalone && /iphone|ipad|ipod/i.test(navigator.userAgent)
+
+function onInstallAvailable(event: Event) {
+  event.preventDefault()
+  installPrompt.value = event as InstallPrompt
+}
+function onInstalled() {
+  installPrompt.value = null
+}
+async function install() {
+  const prompt = installPrompt.value
+  if (!prompt) return
+  installPrompt.value = null
+  await prompt.prompt()
+}
+window.addEventListener('beforeinstallprompt', onInstallAvailable)
+window.addEventListener('appinstalled', onInstalled)
+
 function onConnectivityChange() {
   online.value = navigator.onLine
 }
@@ -22,6 +46,8 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('online', onConnectivityChange)
   window.removeEventListener('offline', onConnectivityChange)
+  window.removeEventListener('beforeinstallprompt', onInstallAvailable)
+  window.removeEventListener('appinstalled', onInstalled)
 })
 </script>
 
@@ -55,6 +81,7 @@ onUnmounted(() => {
   </main>
   <footer class="site-footer shell">
     <span>技能麻将</span>
-    <RouterLink to="/rules#install">添加到桌面</RouterLink>
+    <button v-if="installPrompt" type="button" class="footer-install" @click="install">安装到桌面</button>
+    <RouterLink v-else-if="showIosHint" to="/rules#install">添加到主屏幕</RouterLink>
   </footer>
 </template>

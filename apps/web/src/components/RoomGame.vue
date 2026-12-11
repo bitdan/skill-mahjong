@@ -17,8 +17,7 @@ const selection = ref<string>()
 const playOptions = ref<PlayOptions | null>(null)
 const hostDialog = ref<'advance' | 'kong' | 'round' | 'end'>()
 const nextSeat = ref<Seat | ''>('')
-const claimed = ref(false)
-const replacementDraw = ref(false)
+const claimed = ref(true)
 const kongSeat = ref<Seat>(props.game.currentSeat)
 const kongOrdinal = ref(1)
 const winner = ref<Seat | ''>('')
@@ -43,6 +42,9 @@ const keyOf = (effect: ActiveEffect) => getCard(effect.skillId)?.effectKey
 const wildcards = computed(() => props.game.effects.filter((effect) => keyOf(effect) === 'make-wildcard' && effect.source === self.value))
 const keepEffect = computed(() => props.game.effects.find((effect) => keyOf(effect) === 'keep-one-card' && effect.source === self.value))
 const mayConfirm = computed(() => props.game.confirmation?.remainingSeats.includes(self.value))
+const myTurn = computed(() => props.game.currentSeat === self.value)
+// 轮到的玩家自己推进，房主可以代点
+const canAdvance = computed(() => playing.value && (myTurn.value || host.value))
 const playHint = computed(() => {
   if (!effective.value || !playing.value) return ''
   const game = props.game
@@ -55,8 +57,7 @@ const playHint = computed(() => {
   if (timing === 'anytime') return ''
   if (game.effects.some((effect) => keyOf(effect) === 'save-for-next' && effect.source === self.value)) return '养精蓄锐期间不能再使用主动技能。'
   if (myTurn && game.activeLimit > 0 && game.activeUsed >= game.activeLimit) return '本回合主动技能次数已用完。'
-  if (timing === 'before_draw') return myTurn && game.phase === 'before_draw' ? '' : '请在自己摸牌前使用。'
-  return myTurn && game.phase === 'after_draw' ? '' : '请在自己摸牌后、出牌前使用。'
+  return myTurn ? '' : '请在自己的回合使用。'
 })
 const hand = computed(() => props.game.hand.flatMap((instance) => {
   const info = getCard(instance.skillId)
@@ -82,9 +83,7 @@ const nextHand = computed(() => seats.flatMap((seat) => {
   const parts = [bonus ? `${bonus > 0 ? '多' : '少'}发 ${Math.abs(bonus)} 张` : '', kept ? `留下「${getCard(kept)?.name}」` : '']
   return [{ seat, text: parts.filter(Boolean).join('，') }]
 }))
-const phaseNames = { before_draw: '摸牌前', after_draw: '出牌前', after_discard: '出牌后' }
-const advanceLabels = { before_draw: '已完成摸牌', after_draw: '已完成出牌', after_discard: '推进到下一回合' }
-const hostTitles = { advance: '推进到下一回合', kong: '登记杠牌奖励', round: '确认完成一圈', end: '结束本局' }
+const hostTitles = { advance: '碰杠或调整下一位', kong: '登记杠牌奖励', round: '确认完成一圈', end: '结束本局' }
 const confirmationTitles = { recheck: '核对线下条件', win: '确认胡牌', effect: '线下执行', dispute: '处理线下争议' }
 
 watch(() => props.game.status, (status) => {
@@ -132,8 +131,7 @@ function openHostDialog(dialog: NonNullable<typeof hostDialog.value>) {
   room.error = ''
   hostDialog.value = dialog
   nextSeat.value = ''
-  claimed.value = false
-  replacementDraw.value = false
+  claimed.value = true
   kongSeat.value = props.game.currentSeat
   kongOrdinal.value = 1
   winner.value = ''
@@ -141,21 +139,15 @@ function openHostDialog(dialog: NonNullable<typeof hostDialog.value>) {
 }
 
 async function advance() {
-  if (props.game.phase !== 'after_discard') {
-    await room.send({ type: 'advance' })
-    return
-  }
-  openHostDialog('advance')
+  await room.send({ type: 'advance' })
 }
 
 async function submitHostDialog() {
   switch (hostDialog.value) {
     case 'advance':
-      if (claimed.value && nextSeat.value === '') return
+      if (nextSeat.value === '') return
       if (await room.send({
-        type: 'advance',
-        ...(nextSeat.value === '' ? {} : { nextSeat: nextSeat.value }),
-        ...(claimed.value ? { claimed: true, ...(replacementDraw.value ? { replacementDraw: true } : {}) } : {}),
+        type: 'advance', nextSeat: nextSeat.value, ...(claimed.value ? { claimed: true } : {}),
       })) hostDialog.value = undefined
       break
     case 'kong':
@@ -172,6 +164,10 @@ async function submitHostDialog() {
       })) hostDialog.value = undefined
       break
   }
+}
+
+async function object() {
+  if (props.game.confirmation) await room.send({ type: 'confirm', confirmationId: props.game.confirmation.id, approved: false })
 }
 
 async function confirm(approved?: boolean) {
@@ -197,7 +193,11 @@ async function confirm(approved?: boolean) {
     <template v-else>
       <section class="panel turn-banner" aria-label="回合状态">
         <div><span>第 {{ game.turn }} 回合 · 已完成 {{ game.rounds }} 圈</span><h2>{{ game.currentSeat === self ? '轮到你了' : `轮到${name(game.currentSeat)}` }}</h2></div>
-        <div><strong>{{ phaseNames[game.phase] }}</strong><span>{{ game.direction === 1 ? '正常轮转' : '反向轮转' }}</span></div>
+        <div class="turn-direction"><strong>{{ game.direction === 1 ? '正常轮转' : '反向轮转' }}</strong></div>
+        <div v-if="canAdvance" class="turn-actions">
+          <button type="button" class="button button-gold" :disabled="!room.canSend" @click="advance">{{ myTurn ? '打完了，下一位' : `代${name(game.currentSeat)}推进` }}</button>
+          <button type="button" class="button button-secondary" :disabled="!room.canSend" @click="openHostDialog('advance')">被碰/杠</button>
+        </div>
       </section>
       <section v-if="omen" class="omen-strip" aria-label="本局天象">
         <span class="omen-seal" aria-hidden="true">{{ omen.name.slice(0, 1) }}</span>
@@ -215,8 +215,11 @@ async function confirm(approved?: boolean) {
         <p v-if="game.confirmation.remainingSeats.length" class="muted">等待确认：{{ game.confirmation.remainingSeats.map(name).join('、') }}</p>
         <label v-if="wildcards.length && mayConfirm && game.confirmation.kind === 'effect'" class="check-field"><input v-model="clearWild" type="checkbox" />本次操作中，我的{{ wildcards.length > 1 ? '所有' : '' }}万能牌已被交换或打出。</label>
         <div v-if="mayConfirm" class="actions">
-          <button type="button" class="button button-primary" :disabled="!room.canSend" @click="confirm(game.confirmation.kind === 'effect' ? undefined : true)">{{ game.confirmation.kind === 'effect' ? '确认已执行' : '条件满足' }}</button>
-          <button type="button" class="button button-secondary" :disabled="!room.canSend" @click="confirm(false)">条件不足</button>
+          <button type="button" class="button button-primary" :disabled="!room.canSend" @click="confirm(game.confirmation.kind === 'effect' ? undefined : true)">{{ game.confirmation.kind === 'effect' ? '已执行' : '条件满足' }}</button>
+          <button type="button" class="button button-secondary" :disabled="!room.canSend" @click="confirm(false)">条件不足，取消</button>
+        </div>
+        <div v-else-if="game.confirmation.kind !== 'dispute'" class="actions">
+          <button type="button" class="button button-secondary" :disabled="!room.canSend" @click="object">有问题</button>
         </div>
         <template v-if="game.confirmation.kind === 'dispute'">
           <button v-if="host" type="button" class="button button-primary" :disabled="!room.canSend" @click="room.send({ type: 'resolveDispute', confirmationId: game.confirmation.id })">记录争议并继续</button>
@@ -257,7 +260,6 @@ async function confirm(approved?: boolean) {
       <section v-if="host" class="panel flow">
         <h2>房主操作</h2>
         <div class="actions">
-          <button type="button" class="button button-primary" :disabled="!room.canSend || !playing" @click="advance">{{ advanceLabels[game.phase] }}</button>
           <button v-if="snapshot.settings.kongBonus || game.omen === 'storm'" type="button" class="button button-secondary" :disabled="!room.canSend || !playing" @click="openHostDialog('kong')">登记杠牌奖励</button>
           <button v-if="snapshot.settings.bonusEveryRounds" type="button" class="button button-secondary" :disabled="!room.canSend || !game.canCompleteRound" @click="openHostDialog('round')">确认完成一圈</button>
           <button type="button" class="button button-danger" :disabled="!room.canSend || game.status === 'countering'" @click="openHostDialog('end')">结束本局</button>
@@ -291,11 +293,10 @@ async function confirm(approved?: boolean) {
     <ModalDialog v-if="hostDialog" :title="hostTitles[hostDialog]" @dismiss="hostDialog = undefined">
       <form class="flow" @submit.prevent="submitHostDialog">
         <template v-if="hostDialog === 'advance'">
-          <label class="field">下一位玩家<select v-model="nextSeat">
-            <option value="">按当前方向自动轮转</option><option v-for="seat in seats" :key="seat" :value="seat">{{ name(seat) }}</option>
+          <label class="field">{{ claimed ? `谁碰或杠了${name(game.currentSeat)}的牌` : '下一位玩家' }}<select v-model="nextSeat">
+            <option value="" disabled>请选择</option><option v-for="seat in seats.filter((entry) => !claimed || entry !== game.currentSeat)" :key="seat" :value="seat">{{ name(seat) }}</option>
           </select></label>
-          <label class="check-field"><input v-model="claimed" type="checkbox" />下一位碰或杠了刚打出的牌，已进入出牌阶段。被碰杠的人会获得补牌机会。</label>
-          <label v-if="claimed" class="check-field"><input v-model="replacementDraw" type="checkbox" />下一位实体杠后已补摸一张。</label>
+          <label class="check-field"><input v-model="claimed" type="checkbox" />是碰或杠（被碰杠的人获得补牌机会）。不勾选则只是调整下一位。</label>
         </template>
         <template v-else-if="hostDialog === 'kong'">
           <label class="field">完成杠牌的玩家<select v-model="kongSeat"><option v-for="seat in seats" :key="seat" :value="seat">{{ name(seat) }}</option></select></label>
@@ -308,7 +309,7 @@ async function confirm(approved?: boolean) {
           <p class="muted">点炮的人下一局多发技能牌；背锅侠、结盟、预言家会按这里的结果结算。</p>
         </template>
         <p v-if="room.error" class="notice warning" role="alert">{{ room.error }}</p>
-        <button type="submit" class="button button-primary" :disabled="!room.canSend || (hostDialog === 'advance' && claimed && nextSeat === '')">确认{{ hostDialog === 'end' ? '结束' : '' }}</button>
+        <button type="submit" class="button button-primary" :disabled="!room.canSend || (hostDialog === 'advance' && nextSeat === '')">确认{{ hostDialog === 'end' ? '结束' : '' }}</button>
       </form>
     </ModalDialog>
   </div>

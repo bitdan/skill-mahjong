@@ -7,7 +7,7 @@ import { defaultSettings, roomSettingsSchema } from '@skill-mahjong/shared'
 import type { RoomSettings, Seat } from '@skill-mahjong/shared'
 import { events, games, players, rooms } from './schema.ts'
 
-const RULES_VERSION = 2
+const RULES_VERSION = 3
 type PlayerRecord = typeof players.$inferSelect
 type EventRecord = Pick<typeof events.$inferInsert, 'actor' | 'actionId' | 'commandDigest' | 'kind'>
 

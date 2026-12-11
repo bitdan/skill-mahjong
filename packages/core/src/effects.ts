@@ -1,5 +1,4 @@
 import { getCard } from '@skill-mahjong/cards'
-import { seats } from '@skill-mahjong/shared'
 import type { Seat } from '@skill-mahjong/shared'
 import { keyOf, seatName, stepSeat, takeRandomCard, writeLog } from './model.ts'
 import type { DeclaredSkill, EffectTrigger, GameContext, GameState, StoredEffect } from './model.ts'
@@ -88,10 +87,6 @@ export function stealSkillCard(game: GameState, from: Seat, to: Seat, ctx: GameC
 export function recordEffect(game: GameState, skill: DeclaredSkill, ctx: GameContext) {
   const [target] = skill.targets
   switch (keyOf(skill.effectiveSkillId)) {
-    case 'choose-wall-draw':
-      game.phase = 'after_draw'
-      game.drewTile = true
-      break
     case 'reveal-concealed-hand':
     case 'choose-blind-discard':
       replaceEffect(game, keyOf(skill.effectiveSkillId), (effect) => !effect.targets.includes(target!))
@@ -240,8 +235,3 @@ export function tickSkipEffects(game: GameState, seat: Seat) {
   return skipped
 }
 
-export function confirmationSeats(skill: DeclaredSkill): Seat[] {
-  const key = keyOf(skill.effectiveSkillId)
-  if (['pass-random-tile', 'rotate-concealed-hands'].includes(key)) return [...seats]
-  return [...new Set([skill.actor, ...skill.targets])]
-}

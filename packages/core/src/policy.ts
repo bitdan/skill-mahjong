@@ -25,11 +25,11 @@ interface SkillPolicy {
 const single = { reflect: true, redirect: true } as const
 
 const policies: Readonly<Record<string, SkillPolicy>> = {
-  'peek-concealed-tiles': { target: 'opponent', ...single },
-  'choose-wall-draw': { target: 'self', timing: 'before_draw' },
-  'reveal-concealed-hand': { target: 'opponent', ...single },
-  'reveal-ready-hand': { target: 'opponent', ...single },
-  'expose-opponent-tiles': { target: 'others', split: true },
+  'peek-concealed-tiles': { target: 'opponent', ...single, instant: true },
+  'choose-wall-draw': { target: 'self', timing: 'before_draw', instant: true },
+  'reveal-concealed-hand': { target: 'opponent', ...single, instant: true },
+  'reveal-ready-hand': { target: 'opponent', ...single, instant: true },
+  'expose-opponent-tiles': { target: 'others', split: true, instant: true },
   'replace-concealed-tiles': { target: 'self', amount: true },
   'take-random-tile': { target: 'opponent', ...single },
   'make-wildcard': { target: 'self' },
@@ -83,8 +83,8 @@ export function counterKind(skillId: string): LinkKind | undefined {
 
 function validateTiming(game: GameState, actor: Seat, timing: Timing) {
   if (timing === 'anytime') return
-  requireRule(game.currentSeat === actor && game.phase === timing,
-    'WRONG_PHASE', timing === 'before_draw' ? '请在自己的回合摸牌前使用' : '请在自己摸牌后、出牌前使用')
+  // 摸牌前/出牌前只写在卡面上，由玩家线下自觉遵守；App 只检查是不是自己的回合。
+  requireRule(game.currentSeat === actor, 'WRONG_PHASE', '请在自己的回合使用')
 }
 
 function readTargets(rule: TargetRule, actor: Seat, provided: Seat[]): Seat[] {

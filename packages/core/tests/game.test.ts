@@ -4,8 +4,8 @@ import type { OmenId, PlayOptions, RoomSettings, Seat } from '@skill-mahjong/sha
 import { applyGameAction, expireCounter, projectGame, startGame } from '../src/index.ts'
 import type { GameContext, GameState } from '../src/index.ts'
 
-const plain: RoomSettings = { ...defaultSettings, omens: false }
-const withOmen = (omen: OmenId): RoomSettings => ({ ...defaultSettings, omens: true, fixedOmen: omen })
+const plain: RoomSettings = { ...defaultSettings, mode: 'full', omens: false }
+const withOmen = (omen: OmenId): RoomSettings => ({ ...defaultSettings, mode: 'full', omens: true, fixedOmen: omen })
 
 function context(): GameContext & { now: number } {
   let id = 0
@@ -51,35 +51,35 @@ function confirmAll(game: GameState, ctx: GameContext) {
   return game
 }
 
-const step = (game: GameState, ctx: GameContext) => applyGameAction(game, 0, { type: 'advance' }, ctx)
-
-function finishTurn(game: GameState, ctx: GameContext) {
-  while (game.phase !== 'after_discard') game = step(game, ctx)
-  return step(game, ctx)
-}
+// 一个回合只需推进一次
+const finishTurn = (game: GameState, ctx: GameContext) =>
+  applyGameAction(game, game.currentSeat, { type: 'advance' }, ctx)
 
 describe('skill resolution', () => {
-  it('projects only the viewer’s hand and waits for both players to confirm a peek', () => {
+  it('projects only the viewer’s hand and resolves a peek without any confirmation', () => {
     const ctx = context()
-    let game = step(deal([['01'], ['07'], [], []], ctx), ctx)
+    let game = deal([['01'], ['07'], [], []], ctx)
     expect(projectGame(game, 0).hand.map((card) => card.skillId)).toEqual(['01'])
     expect(projectGame(game, 1).hand.map((card) => card.skillId)).toEqual(['07'])
     expect(projectGame(game, 0).revealedHands).toBeNull()
 
     game = play(game, 0, '01', ctx, { targets: [1] })
-    expect(game.status).toBe('confirming')
-    expect(game.confirmation!.remainingSeats).toEqual([0, 1])
-    game = confirmAll(game, ctx)
     expect(game.status).toBe('playing')
     expect(game.lastSkillId).toBe('01')
+    expect(game.logs.at(-1)!.text).toContain('东家私下随机查看南家的 2 张暗手牌')
   })
 
-  it('records a dispute when a player cannot finish a half-confirmed exchange', () => {
+  it('needs only the actor to confirm, and lets anyone else raise a dispute', () => {
     const ctx = context()
-    let game = play(step(deal([['07'], [], [], []], ctx), ctx), 0, '07', ctx, { targets: [1] })
+    let game = play(deal([['07', '08'], [], [], []], ctx), 0, '07', ctx, { targets: [1] })
+    expect(game.confirmation!.remainingSeats).toEqual([0])
     const id = game.confirmation!.id
-    game = applyGameAction(game, 0, { type: 'confirm', confirmationId: id, approved: true }, ctx)
-    game = applyGameAction(game, 1, { type: 'confirm', confirmationId: id, approved: false }, ctx)
+    expect(() => applyGameAction(game, 1, { type: 'confirm', confirmationId: id }, ctx)).toThrow('只需出牌的人确认')
+    game = applyGameAction(game, 0, { type: 'confirm', confirmationId: id }, ctx)
+    expect(game.status).toBe('playing')
+
+    game = play(game, 0, '08', ctx)
+    game = applyGameAction(game, 2, { type: 'confirm', confirmationId: game.confirmation!.id, approved: false }, ctx)
     expect(game.confirmation!.kind).toBe('dispute')
     game = applyGameAction(game, 0, { type: 'resolveDispute', confirmationId: game.confirmation!.id }, ctx)
     expect(game.status).toBe('playing')
@@ -87,7 +87,7 @@ describe('skill resolution', () => {
 
   it('lets everyone play any number of active skills in one turn', () => {
     const ctx = context()
-    let game = step(deal([['14', '16'], [], [], []], ctx), ctx)
+    let game = deal([['14', '16'], [], [], []], ctx)
     game = play(game, 0, '14', ctx, { targets: [2] })
     game = play(game, 0, '16', ctx, { targets: [3] })
     expect(game.activeUsed).toBe(2)
@@ -96,7 +96,7 @@ describe('skill resolution', () => {
 
   it('copies the last resolved skill with 复读机', () => {
     const ctx = context()
-    let game = step(deal([['14', '29'], [], [], []], ctx), ctx)
+    let game = deal([['14', '29'], [], [], []], ctx)
     game = play(game, 0, '14', ctx, { targets: [1] })
     game = play(game, 0, '29', ctx, { targets: [2] })
     expect(game.effects.map((effect) => effect.targets[0])).toEqual([1, 2])
@@ -105,8 +105,8 @@ describe('skill resolution', () => {
 
   it('forces a taunted player to target the taunter', () => {
     const ctx = context()
-    let game = play(step(deal([['17'], ['01'], [], []], ctx), ctx), 0, '17', ctx, { targets: [1] })
-    game = step(finishTurn(game, ctx), ctx)
+    let game = play(deal([['17'], ['01'], [], []], ctx), 0, '17', ctx, { targets: [1] })
+    game = finishTurn(game, ctx)
     expect(() => play(game, 1, '01', ctx, { targets: [2] })).toThrow('嘲讽')
     game = play(game, 1, '01', ctx, { targets: [0] })
     expect(game.effects.some((effect) => effect.trigger === 'taunt')).toBe(false)
@@ -116,13 +116,13 @@ describe('skill resolution', () => {
 describe('unlimited counter chain', () => {
   it('resolves reflect → protect → cancel last-in-first-out and reopens the window on every counter', () => {
     const ctx = context()
-    let game = play(step(deal([['01', '27'], ['30'], ['31'], []], ctx), ctx), 0, '01', ctx, { targets: [1] })
+    let game = play(deal([['01', '27'], ['30'], ['31'], []], ctx), 0, '01', ctx, { targets: [1] })
     expect(game.status).toBe('countering')
-    expect(game.pending!.deadline).toBe(11_000)
+    expect(game.pending!.deadline).toBe(7_000)
 
     ctx.now = 5000
     game = counter(game, 1, '30', ctx)
-    expect(game.pending!.deadline).toBe(15_000)
+    expect(game.pending!.deadline).toBe(11_000)
     let view = projectGame(game, 0).pending!
     expect([view.effectiveActor, view.effectiveTargets]).toEqual([1, [0]])
     expect(view.counters).toHaveLength(1)
@@ -131,15 +131,14 @@ describe('unlimited counter chain', () => {
     expect(projectGame(game, 2).pending!.effectiveTargets).toEqual([])
     game = counter(game, 2, '31', ctx)
     view = projectGame(game, 0).pending ?? view
-    expect(game.status).toBe('confirming')
-    expect(game.confirmation!.actor).toBe(1)
-    expect(game.confirmation!.instruction).toBe('南家私下随机查看东家的 2 张暗手牌。')
+    expect(game.status).toBe('playing')
+    expect(game.logs.at(-1)!.text).toContain('南家私下随机查看东家的 2 张暗手牌。')
     expect(game.discardPile).toHaveLength(4)
   })
 
   it('closes the window once every eligible player passes', () => {
     const ctx = context()
-    let game = play(step(deal([['14'], [], ['31'], []], ctx), ctx), 0, '14', ctx, { targets: [1] })
+    let game = play(deal([['14'], [], ['31'], []], ctx), 0, '14', ctx, { targets: [1] })
     expect(game.status).toBe('countering')
     game = applyGameAction(game, 2, { type: 'pass', pendingId: game.pending!.id }, ctx)
     expect(game.status).toBe('playing')
@@ -148,14 +147,14 @@ describe('unlimited counter chain', () => {
 
   it('settles on timeout and cancels with 王炸, which then shakes up the other three', () => {
     const ctx = context()
-    let game = play(step(deal([['16'], ['32'], [], []], ctx), ctx), 0, '16', ctx, { targets: [1] })
+    let game = play(deal([['16'], ['32'], [], []], ctx), 0, '16', ctx, { targets: [1] })
     expect(expireCounter(game, ctx)).toBe(game)
     game = counter(game, 1, '32', ctx)
     expect(game.effects).toEqual([])
     expect(game.confirmation!.instruction).toContain('王炸余波')
-    expect(game.confirmation!.remainingSeats).toEqual([1, 0, 2, 3])
+    expect(game.confirmation!.remainingSeats).toEqual([1])
 
-    let timed = play(step(deal([['16'], [], ['31'], []], ctx), ctx), 0, '16', ctx, { targets: [1] })
+    let timed = play(deal([['16'], [], ['31'], []], ctx), 0, '16', ctx, { targets: [1] })
     ctx.now = timed.pending!.deadline
     timed = expireCounter(timed, ctx)
     expect(timed.status).toBe('playing')
@@ -164,11 +163,11 @@ describe('unlimited counter chain', () => {
 
   it('applies a mirrored copy back onto the caster', () => {
     const ctx = context()
-    let game = play(step(deal([['01'], ['26'], [], []], ctx, plain, 1), ctx), 1, '26', ctx)
+    let game = play(deal([['01'], ['26'], [], []], ctx, plain, 1), 1, '26', ctx)
     for (let turn = 0; turn < 3; turn++) game = finishTurn(game, ctx)
     expect(game.currentSeat).toBe(0)
-    game = confirmAll(play(step(game, ctx), 0, '01', ctx, { targets: [1] }), ctx)
-    expect(game.confirmation!.instruction).toBe('南家私下随机查看东家的 2 张暗手牌。')
+    game = play(game, 0, '01', ctx, { targets: [1] })
+    expect(game.logs.at(-1)!.text).toContain('南家私下随机查看东家的 2 张暗手牌。')
   })
 })
 
@@ -180,7 +179,7 @@ describe('turn flow and hand limit', () => {
     game = applyGameAction(game, 0, { type: 'draw' }, ctx)
     expect(game.hands[0]).toHaveLength(5)
     expect(projectGame(game, 0).mustDiscard).toBe(true)
-    expect(() => step(game, ctx)).toThrow('弃掉')
+    expect(() => finishTurn(game, ctx)).toThrow('弃掉')
     game = applyGameAction(game, 0, { type: 'discard', cardInstanceId: game.hands[0]![0]!.instanceId }, ctx)
     expect(projectGame(game, 0).mustDiscard).toBe(false)
   })
@@ -196,27 +195,26 @@ describe('turn flow and hand limit', () => {
 
   it('refills the player who was claimed from and lets 吸血 drain the claimer', () => {
     const ctx = context()
-    let game = play(step(deal([['23'], ['01'], [], []], ctx), ctx), 0, '23', ctx)
-    game = step(game, ctx)
+    let game = play(deal([['23'], ['01'], [], []], ctx), 0, '23', ctx)
     game = applyGameAction(game, 0, { type: 'advance', claimed: true, nextSeat: 1 }, ctx)
     expect(game.drawCredits).toEqual([1, 0, 0, 0])
     expect(game.hands[0]!.map((card) => card.skillId)).toEqual(['01'])
-    expect([game.currentSeat, game.phase]).toEqual([1, 'after_draw'])
+    expect(game.currentSeat).toBe(1)
   })
 
   it('gives an extra turn with 连环令 and follows the new seating after 换座', () => {
     const ctx = context()
-    let game = finishTurn(play(step(deal([['22'], [], [], []], ctx), ctx), 0, '22', ctx), ctx)
+    let game = finishTurn(play(deal([['22'], [], [], []], ctx), 0, '22', ctx), ctx)
     expect([game.currentSeat, game.turn]).toEqual([0, 2])
 
-    game = confirmAll(play(step(deal([['19'], [], [], []], ctx), ctx), 0, '19', ctx, { targets: [2] }), ctx)
+    game = confirmAll(play(deal([['19'], [], [], []], ctx), 0, '19', ctx, { targets: [2] }), ctx)
     expect(game.order).toEqual([2, 1, 0, 3])
     expect(finishTurn(game, ctx).currentSeat).toBe(3)
   })
 
   it('passes the time bomb every turn and blows up after three rounds', () => {
     const ctx = context()
-    let game = play(step(deal([['25', '06'], [], [], []], ctx), ctx), 0, '25', ctx, { targets: [1] })
+    let game = play(deal([['25', '06'], [], [], []], ctx), 0, '25', ctx, { targets: [1] })
     for (let turn = 0; turn < 11; turn++) game = finishTurn(game, ctx)
     expect(game.effects[0]!.targets).toEqual([0])
     game = finishTurn(game, ctx)
@@ -228,7 +226,7 @@ describe('turn flow and hand limit', () => {
 describe('hand results and next-hand carryover', () => {
   it('settles scapegoats, alliances, prophecies, saving up and 留一手', () => {
     const ctx = context()
-    let game = step(deal([['33', '34', '37', '38', '01', '36'], [], [], []], ctx), ctx)
+    let game = deal([['33', '34', '37', '38', '01', '36'], [], [], []], ctx)
     game = play(game, 0, '33', ctx, { targets: [1] })
     game = play(game, 0, '34', ctx, { targets: [2] })
     game = play(game, 0, '37', ctx, { targets: [0] })
@@ -248,7 +246,7 @@ describe('hand results and next-hand carryover', () => {
 
   it('blocks further active skills after 养精蓄锐 but still allows counters', () => {
     const ctx = context()
-    const game = play(step(deal([['36', '14', '27'], [], [], []], ctx), ctx), 0, '36', ctx)
+    const game = play(deal([['36', '14', '27'], [], [], []], ctx), 0, '36', ctx)
     expect(() => play(game, 0, '14', ctx, { targets: [1] })).toThrow('养精蓄锐')
   })
 })
@@ -262,14 +260,14 @@ describe('omens', () => {
     expect(startGame(withOmen('carnival'), ctx).settings.handLimit).toBe(6)
     expect(startGame(withOmen('rush'), ctx).settings.counterSeconds).toBe(5)
 
-    let silent = step(deal([['14', '16'], [], [], []], ctx, withOmen('silence')), ctx)
+    let silent = deal([['14', '16'], [], [], []], ctx, withOmen('silence'))
     silent = play(silent, 0, '14', ctx, { targets: [1] })
     expect(() => play(silent, 0, '16', ctx, { targets: [2] })).toThrow('次数')
   })
 
   it('skips counter windows under 血月 and gives everyone a card on a kong in 雷暴', () => {
     const ctx = context()
-    const game = play(step(deal([['14'], ['31'], [], []], ctx, withOmen('blood_moon')), ctx), 0, '14', ctx, { targets: [1] })
+    const game = play(deal([['14'], ['31'], [], []], ctx, withOmen('blood_moon')), 0, '14', ctx, { targets: [1] })
     expect(game.status).toBe('playing')
     const storm = applyGameAction(startGame(withOmen('storm'), ctx), 0, { type: 'awardKong', seat: 2 }, ctx)
     expect(storm.drawCredits).toEqual([1, 1, 2, 1])

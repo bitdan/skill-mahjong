@@ -3,13 +3,14 @@ import { omenIds, roomSettingsSchema, seats } from '@skill-mahjong/shared'
 import type { CardInstance, GameAction, GameResult, GameView, OmenId, RoomSettings, Seat } from '@skill-mahjong/shared'
 import { discardCard, makeDeckState, shuffleCards, takeCards } from './deck.ts'
 import {
-  clearWildEffect, confirmationSeats, instruction, recordEffect, skillName, stealSkillCard,
+  clearWildEffect, instruction, recordEffect, skillName, stealSkillCard,
   tickDiscardEffects, tickEndEffects, tickSkipEffects, tickStartEffects,
 } from './effects.ts'
 import { requireRule } from './errors.ts'
 import { effectsOf, keyOf, mustDiscard, seatName, stepSeat, writeLog } from './model.ts'
 import type { Carryover, DeclaredSkill, GameContext, GameState } from './model.ts'
 import { counterOptions, declareSkill, eligibleSeats, isInstant, policyFor, resolveChain, validateCounter } from './policy.ts'
+import { applySimpleAction } from './simple.ts'
 
 function pickOmen(settings: RoomSettings, random: () => number): OmenId | null {
   if (!settings.omens) return null
@@ -46,8 +47,6 @@ export function startGame(settings: RoomSettings, ctx: GameContext, dealer: Seat
     status: 'playing',
     currentSeat: dealer,
     direction: omen === 'reverse' ? -1 : 1,
-    phase: 'before_draw',
-    drewTile: false,
     turn: 1,
     rounds: 0,
     completedTurns: 0,
@@ -65,6 +64,8 @@ export function startGame(settings: RoomSettings, ctx: GameContext, dealer: Seat
     logs: [],
     winner: null,
     result: null,
+    placed: [],
+    lastShown: null,
   }
   const omenName = omen ? `天象「${omenLabel(omen)}」，` : ''
   const extra = counts.some((count) => count !== effective.initialCards)
@@ -157,7 +158,8 @@ function beginEffect(game: GameState, skill: DeclaredSkill, ctx: GameContext) {
   game.status = 'confirming'
   game.confirmation = {
     id: ctx.id(), actor: skill.actor, skill, kind: 'effect',
-    instruction: instruction(skill), remainingSeats: confirmationSeats(skill),
+    // 只需出牌的人确认已执行；其他人有异议可以报告，交给房主处理。
+    instruction: instruction(skill), remainingSeats: [skill.actor],
   }
 }
 
@@ -248,19 +250,21 @@ function respond(
 
 function confirm(game: GameState, actor: Seat, action: Extract<GameAction, { type: 'confirm' }>, ctx: GameContext) {
   const { confirmation } = game
-  requireRule(confirmation && confirmation.id === action.confirmationId
-    && confirmation.remainingSeats.includes(actor), 'NOT_CONFIRMING', '没有需要你确认的结算，或你已确认')
+  requireRule(confirmation && confirmation.id === action.confirmationId && confirmation.kind !== 'dispute',
+    'NOT_CONFIRMING', '这次结算已经结束或已在处理争议')
   const { skill } = confirmation
-  if (action.approved === false) {
-    if (confirmation.remainingSeats.length < confirmationSeats(skill).length) {
-      const report = `${seatName(actor)}报告「${skillName(skill)}」无法继续，其他玩家已确认了部分线下操作。`
-      game.confirmation = {
-        ...confirmation, id: ctx.id(), kind: 'dispute', remainingSeats: [],
-        instruction: `${report}请全桌核对实体牌，由房主记录本次争议后继续。`,
-      }
-      writeLog(game, ctx, report)
-      return
+  if (!confirmation.remainingSeats.includes(actor)) {
+    // 不是出牌的人：只能报告有问题，转为争议，由房主核对后继续。
+    requireRule(action.approved === false, 'NOT_CONFIRMING', '只需出牌的人确认，你可以在有问题时报告')
+    const report = `${seatName(actor)}对「${skillName(skill)}」的线下执行有异议。`
+    game.confirmation = {
+      ...confirmation, id: ctx.id(), kind: 'dispute', remainingSeats: [],
+      instruction: `${report}请全桌核对实体牌，由房主记录后继续。`,
     }
+    writeLog(game, ctx, report)
+    return
+  }
+  if (action.approved === false) {
     returnToPlay(game)
     writeLog(game, ctx, `「${skillName(skill)}」线下条件不足，取消执行。`)
     processQueue(game, ctx)
@@ -298,24 +302,10 @@ function grantCredits(game: GameState, seat: Seat, count: number, ctx: GameConte
 }
 
 function advance(game: GameState, action: Extract<GameAction, { type: 'advance' }>, ctx: GameContext) {
+  // 一个回合只推进一次：当前玩家摸打完成后点"下一位"，或者在被碰杠时指定接手的人。
   requireRule(!mustDiscard(game, game.currentSeat), 'HAND_OVER_LIMIT', '当前行动者需要先弃掉一张技能牌')
-  if (game.phase !== 'after_discard') {
-    requireRule(action.nextSeat === undefined && !action.claimed && !action.replacementDraw,
-      'WRONG_PHASE', '请在完成出牌及响应后设置下一位')
-    if (game.phase === 'before_draw') {
-      game.phase = 'after_draw'
-      game.drewTile = true
-      writeLog(game, ctx, `${seatName(game.currentSeat)}已摸牌。`)
-    } else {
-      game.phase = 'after_discard'
-      tickDiscardEffects(game)
-      writeLog(game, ctx, `${seatName(game.currentSeat)}已完成本次出牌。`)
-    }
-    return
-  }
-
   requireRule(!action.claimed || action.nextSeat !== undefined, 'INVALID_TARGET', '请选择碰杠后的实际行动者')
-  requireRule(!action.replacementDraw || action.claimed, 'WRONG_PHASE', '只有碰杠接手时需要单独确认补摸')
+  tickDiscardEffects(game)
   const previous = game.currentSeat
   if (action.claimed && action.nextSeat !== previous) {
     const claimer = action.nextSeat!
@@ -343,8 +333,6 @@ function advance(game: GameState, action: Extract<GameAction, { type: 'advance' 
   game.extraTurn = null
   tickStartEffects(game, next)
   game.currentSeat = next
-  game.drewTile = action.replacementDraw ?? false
-  game.phase = action.claimed ? 'after_draw' : 'before_draw'
   game.turn++
   game.activeUsed = 0
   writeLog(game, ctx, `轮到${seatName(next)}。`)
@@ -417,6 +405,10 @@ export function applyGameAction(previous: GameState, actor: Seat, action: GameAc
   requireRule(seats.includes(actor), 'INVALID_SEAT', '座位无效')
   requireRule(previous.status !== 'finished', 'GAME_FINISHED', '本局已经结束')
   const game = structuredClone(previous)
+  if (game.settings.mode === 'simple') {
+    applySimpleAction(game, actor, action, ctx)
+    return game
+  }
   const idle = game.status === 'playing' || game.status === 'confirming'
   switch (action.type) {
     case 'end':
@@ -475,11 +467,10 @@ export function projectGame(game: GameState, seat: Seat): GameView {
   const chainState = pending ? resolveChain(pending) : null
   return structuredClone({
     id: game.id,
+    mode: game.settings.mode,
     status: game.status,
     currentSeat: game.currentSeat,
     direction: game.direction,
-    phase: game.phase,
-    drewTile: game.drewTile,
     turn: game.turn,
     rounds: game.rounds,
     deckCount: game.deck.length,
@@ -511,5 +502,7 @@ export function projectGame(game: GameState, seat: Seat): GameView {
     activeLimit: game.settings.activeLimit,
     result: game.result,
     revealedHands: game.omen === 'mirror' || game.status === 'finished' ? game.hands : null,
+    placed: game.placed.map(({ id, card, seat: at, by }) => ({ id, skillId: card.skillId, seat: at, by })),
+    lastShown: game.lastShown,
   })
 }

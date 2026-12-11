@@ -17,8 +17,8 @@ const chosen = computed(() => local.hand.find((card) => card.instanceId === sele
 const chosenSkill = computed(() => chosen.value ? getCard(chosen.value.skillId) : undefined)
 const newest = computed(() => local.hand.find((card) => card.instanceId === local.save?.lastDrawnId))
 const newestSkill = computed(() => newest.value ? getCard(newest.value.skillId) : undefined)
+// 抽到就直接翻开，不再多一步"翻开"
 const visibleHand = computed(() => local.hand.flatMap((instance) => {
-  if (instance.instanceId === local.save?.lastDrawnId && !local.save.revealed) return []
   const card = getCard(instance.skillId)
   return card ? [{ instance, card }] : []
 }))
@@ -56,29 +56,26 @@ async function start() {
       </div>
       <div class="draw-table">
         <div class="draw-tile">
-          <button v-if="newestSkill && !local.save.revealed" type="button" class="back-tile" :disabled="local.saving" aria-label="翻开刚抽到的技能牌" @click="local.reveal">技</button>
-          <div v-else-if="newestSkill && newest" class="revealed-tile" :key="newest.instanceId">
+          <div v-if="newestSkill && newest" class="revealed-tile" :key="newest.instanceId">
             <SkillCard :card="newestSkill" @select="selected = newest.instanceId" />
           </div>
           <div v-else class="back-tile" aria-hidden="true">技</div>
         </div>
         <div class="draw-copy">
           <h2>{{ poolNames[local.save.pool.mode] }}牌堆</h2>
-          <p v-if="!local.save.revealed">翻开刚抽到的牌。</p>
-          <p v-else-if="local.hand.length > local.handLimit">请从手牌弃掉一张，再继续抽牌。</p>
+          <p v-if="local.hand.length > local.handLimit">请从手牌弃掉一张，再继续抽牌。</p>
           <p v-else-if="!deck.deck.length && !deck.discardPile.length">牌已抽完。</p>
           <p v-else-if="!deck.deck.length">下次抽牌时会重新洗入弃牌。</p>
           <p v-else>{{ newestSkill ? `抽到「${newestSkill.name}」` : '从牌堆抽取技能牌。' }}</p>
           <div class="actions">
-            <button v-if="!local.save.revealed" class="button button-gold" type="button" :disabled="local.saving" @click="local.reveal">翻开技能</button>
-            <button v-else class="button button-gold" type="button" :disabled="!local.canDraw" @click="local.draw">抽一张</button>
+            <button class="button button-gold" type="button" :disabled="!local.canDraw" @click="local.draw">抽一张</button>
             <button class="button button-outline-light" type="button" :disabled="local.saving" @click="reset = true">重新洗牌</button>
           </div>
         </div>
       </div>
       <section class="flow" aria-labelledby="local-hand">
         <h2 id="local-hand">我的手牌</h2>
-        <p v-if="!visibleHand.length" class="muted">没有已翻开的手牌。</p>
+        <p v-if="!visibleHand.length" class="muted">还没有手牌。</p>
         <div class="hand-grid">
           <SkillCard v-for="{ instance, card } in visibleHand" :key="instance.instanceId" :card="card" @select="selected = instance.instanceId" />
         </div>
