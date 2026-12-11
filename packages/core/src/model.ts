@@ -22,8 +22,14 @@ export interface GameState extends DeckState {
 const seatNames = ['东', '南', '西', '北'] as const
 export const seatName = (seat: Seat) => seatNames[seat] + '家'
 
+// 只保存最近的记录：一局打久了也不会越存越多
+export const STORED_LOGS = 200
+// 每次同步只发最近这些条，省流量也省手机重画
+export const VISIBLE_LOGS = 30
+
 export function writeLog(game: GameState, ctx: GameContext, message: string) {
   game.logs.push({ id: ctx.id(), at: ctx.now, text: message })
+  if (game.logs.length > STORED_LOGS) game.logs.splice(0, game.logs.length - STORED_LOGS)
 }
 
 export function takeRandomCard(game: GameState, from: Seat, random: () => number): CardInstance | null {

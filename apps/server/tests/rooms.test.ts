@@ -165,13 +165,18 @@ describe.skipIf(!databaseUrl)('PostgreSQL rooms over HTTP and Socket.IO', () => 
     ])
     expect(first.ok).toBe(true)
     expect(duplicate.ok).toBe(true)
-    const conflicting = await command(secondTab.client, before, draw)
+    // 牌局操作不看房间版本：拿着旧版本再摸一张也照常执行
+    const concurrent = await command(secondTab.client, before, draw)
+    expect(concurrent.ok).toBe(true)
+    // 改设置还要求是最新状态，旧版本会被拒绝且不留记录
+    const conflicting = await command(secondTab.client, before, { type: 'configure', settings: { ...before.settings, initialCards: 3 } })
     expect(conflicting).toMatchObject({ ok: false, code: 'stale_revision' })
     const after = await socketSnapshot(host.client)
-    expect(after.revision).toBe(before.revision + 1)
-    expect(after.game?.hand).toHaveLength(3)
-    const audit = await pool.query('SELECT count(*)::int AS count FROM game_events WHERE room_code = $1 AND kind = $2', [before.code, 'draw'])
-    expect(audit.rows[0]?.count).toBe(1)
+    expect(after.revision).toBe(before.revision + 2)
+    expect(after.game?.hand).toHaveLength(4)
+    expect(after.settings.initialCards).toBe(before.settings.initialCards)
+    const audit = await pool.query('SELECT kind, count(*)::int AS count FROM game_events WHERE room_code = $1 AND kind IN ($2, $3) GROUP BY kind', [before.code, 'draw', 'configure'])
+    expect(audit.rows).toEqual([{ kind: 'draw', count: 2 }])
 
     // 房主随时可以重新洗牌开新一局
     expect((await command(host.client, after, { type: 'restart' })).ok).toBe(true)

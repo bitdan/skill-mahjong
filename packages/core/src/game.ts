@@ -3,7 +3,7 @@ import { omenIds, roomSettingsSchema, seats } from '@skill-mahjong/shared'
 import type { GameAction, GameView, OmenId, RoomSettings, Seat } from '@skill-mahjong/shared'
 import { makeDeckState, takeCards } from './deck.ts'
 import { requireRule } from './errors.ts'
-import { seatName, takeRandomCard, writeLog } from './model.ts'
+import { seatName, takeRandomCard, VISIBLE_LOGS, writeLog } from './model.ts'
 import type { GameContext, GameState } from './model.ts'
 
 // App 只当发牌员和牌桌。摸牌、出牌、交换手牌都公开记录，
@@ -45,7 +45,7 @@ export function projectGame(game: GameState, seat: Seat): GameView {
     deckCount: game.deck.length,
     discardCount: game.discardPile.length,
     hand: game.hands[seat]!,
-    logs: game.logs,
+    logs: game.logs.slice(-VISIBLE_LOGS),
     omen: game.omen,
     placed: game.placed.map(({ id, card, seat: at, by }) => ({ id, skillId: card.skillId, seat: at, by })),
     lastShown: game.lastShown,

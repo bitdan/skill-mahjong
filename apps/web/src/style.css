@@ -279,6 +279,15 @@ button { cursor: pointer; }
 }
 button.back-tile:hover:not(:disabled) { transform: translateY(-4px) rotate(-2deg); }
 button.back-tile { transition: transform .18s ease; }
+.card-incoming {
+  display: grid; place-items: center; width: 100%; aspect-ratio: 63 / 92;
+  color: #8fd6bd; font: 900 2.4rem var(--kai);
+  background: repeating-linear-gradient(45deg, #ffffff0d 0 2px, transparent 2px 9px), var(--back);
+  border: 2px solid var(--back-line); border-bottom: 8px solid #08392b; border-radius: 13px;
+  animation: incoming .6s ease-in-out infinite alternate;
+}
+@keyframes incoming { from { opacity: .55; transform: translateY(0); } to { opacity: 1; transform: translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) { .card-incoming { animation: none; } }
 .draw-tile .skill-card { width: clamp(108px, 24vw, 150px); }
 @keyframes stamp { from { transform: scale(1.8) rotate(-12deg); opacity: 0; } }
 

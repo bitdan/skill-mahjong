@@ -17,7 +17,14 @@ const host = computed(() => self.value === props.snapshot.hostSeat)
 const name = (seat: Seat) => playerName(props.snapshot, seat)
 const others = computed(() => seats.filter((seat) => seat !== self.value))
 const omen = computed(() => props.game.omen ? getOmen(props.game.omen) : undefined)
+// 先显示结果：正在打出、交出、弃掉、摆出的牌立刻从手里拿掉；摸牌、抽牌先放一张背面占位
+const leaving = computed(() => {
+  const action = room.pending
+  return action && 'cardInstanceId' in action ? action.cardInstanceId : undefined
+})
+const incoming = computed(() => room.pending?.type === 'draw' || room.pending?.type === 'take')
 const hand = computed(() => props.game.hand.flatMap((instance) => {
+  if (instance.instanceId === leaving.value) return []
   const info = getCard(instance.skillId)
   return info ? [{ instance, info }] : []
 }))
@@ -61,27 +68,30 @@ function open(instanceId: string) {
   room.error = ''
 }
 
-async function act(action: Parameters<typeof room.send>[0]) {
-  if (await room.send(action)) selection.value = undefined
+// 点了就关窗口、先显示结果，不等服务器；失败时手牌恢复原样，并在手牌上方提示
+function act(action: Parameters<typeof room.send>[0]) {
+  selection.value = undefined
+  void room.send(action)
 }
 
-async function show() {
+function show() {
   if (!selected.value) return
-  await act({ type: 'show', cardInstanceId: selected.value.instance.instanceId, ...(target.value === '' ? {} : { target: target.value }) })
+  act({ type: 'show', cardInstanceId: selected.value.instance.instanceId, ...(target.value === '' ? {} : { target: target.value }) })
 }
 
-async function place() {
+function place() {
   if (!selected.value || recipient.value === '') return
-  await act({ type: 'place', cardInstanceId: selected.value.instance.instanceId, seat: recipient.value })
+  act({ type: 'place', cardInstanceId: selected.value.instance.instanceId, seat: recipient.value })
 }
 
-async function give() {
+function give() {
   if (!selected.value || recipient.value === '' || recipient.value === self.value) return
-  await act({ type: 'give', cardInstanceId: selected.value.instance.instanceId, seat: recipient.value })
+  act({ type: 'give', cardInstanceId: selected.value.instance.instanceId, seat: recipient.value })
 }
 
-async function take(seat: Seat) {
-  if (await room.send({ type: 'take', seat })) taking.value = false
+function take(seat: Seat) {
+  taking.value = false
+  void room.send({ type: 'take', seat })
 }
 
 async function restart() {
@@ -118,10 +128,12 @@ async function restart() {
     </section>
 
     <section class="flow" aria-labelledby="simple-hand">
-      <h2 id="simple-hand">我的技能牌 <span class="muted">{{ hand.length }} 张</span></h2>
-      <p v-if="!hand.length" class="muted">手中没有技能牌，点「摸一张」。</p>
+      <h2 id="simple-hand">我的技能牌 <span class="muted">{{ hand.length + (incoming ? 1 : 0) }} 张</span></h2>
+      <p v-if="room.error && !selected && !taking && !restarting" class="notice warning" role="alert">{{ room.error }}</p>
+      <p v-if="!hand.length && !incoming" class="muted">手中没有技能牌，点「摸一张」。</p>
       <div class="hand-grid">
         <SkillCard v-for="{ instance, info } in hand" :key="instance.instanceId" :card="info" @select="open(instance.instanceId)" />
+        <div v-if="incoming" class="card-incoming" aria-label="正在摸牌">技</div>
       </div>
     </section>
 

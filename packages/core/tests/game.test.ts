@@ -15,6 +15,21 @@ const total = (game: GameState) =>
   game.deck.length + game.discardPile.length + game.placed.length + game.hands.reduce((sum, hand) => sum + hand.length, 0)
 
 describe('game', () => {
+  it('keeps only recent logs and sends the last 30', () => {
+    const ctx = context()
+    let game = startGame(simple, ctx)
+    // 一张牌来回交 250 次，一局里不可能有这么多记录
+    for (let index = 0; index < 250; index++) {
+      const from = index % 2 === 0 ? 0 : 1
+      const card = game.hands[from]![0]!
+      game = applyGameAction(game, from, { type: 'give', cardInstanceId: card.instanceId, seat: from === 0 ? 1 : 0 }, ctx)
+    }
+    expect(game.logs).toHaveLength(200)
+    const view = projectGame(game, 1)
+    expect(view.logs).toHaveLength(30)
+    expect(view.logs.at(-1)).toEqual(game.logs.at(-1))
+  })
+
   it('lets anyone draw, show, place, give and take cards without turns or confirmations', () => {
     const ctx = context()
     let game = startGame(simple, ctx)

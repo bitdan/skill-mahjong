@@ -49,6 +49,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T
 }
 
+// 牌局里的操作：不改设置、不动座位，房间版本变了也可以放心重发
+const retriable = new Set<RoomAction['type']>(['draw', 'discard', 'show', 'give', 'take', 'place', 'unplace'])
+
 export const useRoomStore = defineStore('room', () => {
   const remembered = shallowRef(savedIdentities())
   const identity = shallowRef<Identity | undefined>(remembered.value[0])
@@ -57,6 +60,8 @@ export const useRoomStore = defineStore('room', () => {
   const network = ref(navigator.onLine)
   const link = ref<'idle' | 'connecting' | 'syncing' | 'connected' | 'disconnected' | 'invalid'>('idle')
   const busy = ref(false)
+  // 正在等服务器确认的操作：界面先按它显示结果，确认后以服务器为准
+  const pending = shallowRef<RoomAction>()
   const serverOffset = ref(0)
   // 座位被请离、房间关闭时的提示；设备同时忘掉这个房间
   const removal = shallowRef<RoomRemoval>()
@@ -167,15 +172,24 @@ export const useRoomStore = defineStore('room', () => {
       autoConnect: false,
       transports: ['websocket', 'polling'],
       tryAllTransports: true,
+      // 断线后更快重试：0.3 秒起，最长等 2 秒
+      reconnectionDelay: 300,
+      reconnectionDelayMax: 2000,
     })
     socket.on('connect', () => {
       window.clearTimeout(retryTimeout)
       retryTimeout = undefined
       retryDelay = 500
       error.value = ''
-      void sync()
+      // 连上后服务器会立刻推送一次最新状态，收到就能操作；2 秒内没收到再主动拉取
+      link.value = 'syncing'
+      const sequence = syncSequence
+      window.setTimeout(() => { if (sequence === syncSequence && link.value === 'syncing') void sync() }, 2000)
     })
-    socket.on('snapshot', accept)
+    socket.on('snapshot', (next) => {
+      accept(next)
+      if (link.value === 'syncing' && socket?.connected) { link.value = 'connected'; error.value = '' }
+    })
     socket.on('removed', (notice) => { invalidate(notice.code, notice.reason, notice.message) })
     socket.on('disconnect', (reason) => {
       ++syncSequence
@@ -251,13 +265,26 @@ export const useRoomStore = defineStore('room', () => {
     try {
       const gameId = current.game?.id ?? null
       const retry = unconfirmed?.gameId === gameId && JSON.stringify(unconfirmed.action) === JSON.stringify(action) ? unconfirmed : undefined
-      const command: Command = retry ?? { actionId: newId(), gameId, revision: current.revision, action }
-      unconfirmed = command
-      const result = await connection.timeout(5000).emitWithAck('command', command).catch((error: unknown) => {
-        if (!connection.connected || socket !== connection) throw error
-        return connection.timeout(3500).emitWithAck('command', command)
-      })
+      const emit = (command: Command) => {
+        unconfirmed = command
+        return connection.timeout(5000).emitWithAck('command', command).catch((error: unknown) => {
+          if (!connection.connected || socket !== connection) throw error
+          return connection.timeout(3500).emitWithAck('command', command)
+        })
+      }
+      pending.value = action
+      let result = await emit(retry ?? { actionId: newId(), gameId, revision: current.revision, action })
       if (socket !== connection) return false
+      // 别人刚好同时操作，房间版本变了：牌局里的操作不依赖版本，按最新状态自动重发一次。
+      // 牌还在不在手里、牌堆空没空，服务器照样会检查
+      if (!result.ok && result.code === 'stale_revision' && result.snapshot && retriable.has(action.type)) {
+        accept(result.snapshot)
+        const latest = snapshot.value
+        if (latest && (latest.game?.id ?? null) === gameId) {
+          result = await emit({ actionId: newId(), gameId, revision: latest.revision, action })
+          if (socket !== connection) return false
+        }
+      }
       unconfirmed = undefined
       if (result.snapshot) accept(result.snapshot)
       if (!result.ok) {
@@ -272,6 +299,7 @@ export const useRoomStore = defineStore('room', () => {
       }
       return false
     } finally {
+      pending.value = undefined
       if (socket === connection) busy.value = false
     }
   }
@@ -318,5 +346,5 @@ export const useRoomStore = defineStore('room', () => {
     if (document.visibilityState === 'visible' && wantConnection) connect()
   })
 
-  return { identity, snapshot, error, network, link, busy, canSend, serverOffset, removal, hasIdentity, connect, open, suspend, enter, send, depart, leaveRoom, dissolve }
+  return { identity, snapshot, error, network, link, busy, pending, canSend, serverOffset, removal, hasIdentity, connect, open, suspend, enter, send, depart, leaveRoom, dissolve }
 })

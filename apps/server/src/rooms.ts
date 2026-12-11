@@ -5,6 +5,7 @@ import type { Command, RoomAdmission, RoomRemoval, RoomSettings, RoomSnapshot, S
 import type { PostgresRoomStore, RoomRecord } from './store.ts'
 
 const codeAlphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
+const tableActions = new Set<Command['action']['type']>(['draw', 'discard', 'show', 'give', 'take', 'place', 'unplace'])
 const hostActions = new Set(['configure', 'start', 'restart', 'kick', 'transferHost', 'dissolve'])
 // 没人在线且这么久没有操作的房间自动关闭；房主离线这么久自动转给下一位在线玩家
 export const IDLE_CLOSE_MS = 2 * 60 * 60 * 1000
@@ -240,7 +241,9 @@ export class RoomService {
           if (gameId !== (next.game?.id ?? null)) {
             throw new RoomError('stale_game', '这条操作属于之前的对局，请重新同步')
           }
-          if (revision !== next.revision) {
+          // 摸牌、出牌这类牌局操作不依赖房间版本：别人同时操作也照常执行，牌在不在手里由规则检查。
+          // 改设置、请人、开局这些还要求看到的是最新状态
+          if (revision !== next.revision && !tableActions.has(action.type)) {
             throw new RoomError('stale_revision', '房间已更新，请根据最新状态重试')
           }
           if (hostActions.has(action.type) && identity.seat !== next.hostSeat) {
