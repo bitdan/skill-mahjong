@@ -1,6 +1,7 @@
 {
   "name": "@skill-mahjong/server",
   "private": true,
+  "license": "UNLICENSED",
   "type": "module",
   "scripts": {
     "dev": "node --watch --env-file-if-exists=../../.env src/main.ts",

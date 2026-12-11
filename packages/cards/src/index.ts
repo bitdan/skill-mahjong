@@ -344,17 +344,17 @@ export interface OmenDefinition {
 
 export const omens: readonly OmenDefinition[] = Object.freeze([
   { id: 'blood_moon', name: '血月', summary: '本局技能不能被反制。' },
-  { id: 'harvest', name: '丰年', summary: '开局每人多发 2 张技能牌。' },
-  { id: 'famine', name: '饥荒', summary: '本局不补牌，开局每人 4 张。' },
-  { id: 'storm', name: '雷暴', summary: '有人杠牌时，全员各补 1 张。' },
+  { id: 'harvest', name: '丰年', summary: '开局每人再摸 2 张技能牌。' },
+  { id: 'famine', name: '饥荒', summary: '开局每人再摸 2 张，之后本局不再摸技能牌。' },
+  { id: 'storm', name: '雷暴', summary: '有人杠牌时，全员各摸 1 张技能牌。' },
   { id: 'reverse', name: '逆流', summary: '本局从一开始就逆时针打牌。' },
-  { id: 'shuffle_seats', name: '换防', summary: '开局所有人随机换座位。' },
-  { id: 'mirror', name: '明镜', summary: '所有人的技能牌明着摆在面前。' },
-  { id: 'carnival', name: '狂欢', summary: '持牌上限改为 6 张。' },
-  { id: 'silence', name: '寂静', summary: '每人每回合最多用 1 张主动技能。' },
-  { id: 'rush', name: '急速', summary: '反制窗口缩短到 5 秒。' },
-  { id: 'mercy', name: '慈悲', summary: '点炮的人下局多发 2 张（平时 1 张）。' },
-  { id: 'greed', name: '贪婪', summary: '胡牌的人下局多发 2 张。' },
+  { id: 'shuffle_seats', name: '换防', summary: '开局大家随机换座位再打。' },
+  { id: 'mirror', name: '明镜', summary: '所有人的技能牌都要亮给大家看。' },
+  { id: 'carnival', name: '狂欢', summary: '每次摸技能牌改为摸 2 张。' },
+  { id: 'silence', name: '寂静', summary: '每人每回合最多打出 1 张技能牌。' },
+  { id: 'rush', name: '急速', summary: '反制要在 5 秒内打出，过时不候。' },
+  { id: 'mercy', name: '慈悲', summary: '点炮的人下一局开局多摸 2 张。' },
+  { id: 'greed', name: '贪婪', summary: '胡牌的人下一局开局多摸 2 张。' },
 ].map((omen) => Object.freeze(omen)))
 
 export function getOmen(id: string): OmenDefinition | undefined {

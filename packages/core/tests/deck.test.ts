@@ -14,11 +14,10 @@ describe('skill deck', () => {
     expect(game.discardPile).toEqual([])
   })
 
-  it('deals per-seat counts and returns kept cards first', () => {
-    const game = makeDeckState({ mode: 'classic' }, 'round', 4, [2, 4, 1, 0], keepOrder, [null, '31', null, null])
-    expect(game.hands.map((hand) => hand.length)).toEqual([2, 5, 1, 0])
-    expect(game.hands[1]![0]!.skillId).toBe('31')
-    expect(game.deck).toHaveLength(91 - 8)
+  it('deals per-seat counts', () => {
+    const game = makeDeckState({ mode: 'classic' }, 'round', 4, [2, 4, 1, 0], keepOrder)
+    expect(game.hands.map((hand) => hand.length)).toEqual([2, 4, 1, 0])
+    expect(game.deck).toHaveLength(91 - 7)
   })
 
   it('shuffles without changing the number of cards or mixing game IDs', () => {

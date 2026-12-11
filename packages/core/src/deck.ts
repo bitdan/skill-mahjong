@@ -38,15 +38,13 @@ export function shuffleCards<T>(cards: readonly T[], random: () => number): T[] 
   return shuffled
 }
 
-// initialCards 可以是统一张数，也可以按座位给出（下局奖励会让各人起手张数不同）。
-// kept 是上一局"留一手"保留下来的技能编号，会从新牌堆里取出对应的一张。
+// initialCards 可以是统一张数，也可以按座位给出。
 export function makeDeckState(
   pool: PoolConfig,
   deckId: string,
   playerCount: number,
   initialCards: number | readonly number[],
   random = Math.random,
-  kept: readonly (string | null)[] = [],
 ): DeckState {
   const counts = Array.from({ length: playerCount }, (_, seat) =>
     Math.max(0, typeof initialCards === 'number' ? initialCards : initialCards[seat] ?? 0))
@@ -54,11 +52,6 @@ export function makeDeckState(
   const deck = shuffleCards(cards.flatMap((card) => Array.from({ length: copiesInPool(pool, card) },
     (_, index) => ({ skillId: card.id, instanceId: `${deckId}:${card.id}:${index + 1}` }))), random)
   const hands = Array.from({ length: playerCount }, () => [] as CardInstance[])
-  kept.forEach((skillId, seat) => {
-    if (!skillId || !hands[seat]) return
-    const index = deck.findIndex((card) => card.skillId === skillId)
-    hands[seat].push(index === -1 ? { skillId, instanceId: `${deckId}:${skillId}:kept:${seat}` } : deck.splice(index, 1)[0]!)
-  })
   for (let round = 0; round < Math.max(...counts); round++) {
     hands.forEach((hand, seat) => {
       if (round < counts[seat]! && deck.length) hand.push(deck.shift()!)

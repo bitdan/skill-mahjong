@@ -1,6 +1,5 @@
 export { assertPoolCanDeal, discardCard, makeDeckState, shuffleCards, takeCards } from './deck.ts'
 export type { DeckState } from './deck.ts'
 export { GameRuleError } from './errors.ts'
-export { applyGameAction, expireCounter, projectGame, startGame } from './game.ts'
-export type { Carryover, GameState, GameContext } from './model.ts'
-export { copyableSkill, policyFor } from './policy.ts'
+export { applyGameAction, projectGame, releaseSeat, seatNewcomer, startGame } from './game.ts'
+export type { GameContext, GameState } from './model.ts'

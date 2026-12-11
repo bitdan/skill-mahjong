@@ -4,10 +4,10 @@ import { RouterLink, RouterView } from 'vue-router'
 import { registerSW } from 'virtual:pwa-register'
 
 const online = ref(navigator.onLine)
-const needsUpdate = ref(false)
+const year = new Date().getFullYear()
 const offlineReady = ref(false)
-const appUpdate = registerSW({
-  onNeedRefresh() { needsUpdate.value = true },
+registerSW({
+  immediate: true,
   onOfflineReady() { offlineReady.value = true },
 })
 
@@ -60,27 +60,22 @@ onUnmounted(() => {
         <span>技能麻将</span>
       </RouterLink>
       <nav aria-label="主要导航" class="top-nav">
-        <RouterLink to="/local">单机</RouterLink>
+        <RouterLink to="/">首页</RouterLink>
         <RouterLink to="/catalog">图鉴</RouterLink>
         <RouterLink to="/rules">规则</RouterLink>
       </nav>
     </div>
   </header>
   <main id="main" class="shell site-main">
-    <div v-if="!online" class="notice" role="status">设备已离线。可以继续单机抽卡和浏览图鉴。</div>
-    <div v-if="needsUpdate" class="notice notice-actions" role="status">
-      <span>有新版本可用。可以在这局结束后更新。</span>
-      <button class="text-button" type="button" @click="appUpdate(true)">现在更新</button>
-      <button class="text-button" type="button" @click="needsUpdate = false">稍后</button>
-    </div>
-    <div v-else-if="offlineReady" class="notice notice-actions" role="status">
-      <span>单机抽卡和图鉴已可离线使用。</span>
+    <div v-if="!online" class="notice" role="status">设备已离线。可以浏览图鉴和规则，联网后再进房间。</div>
+    <div v-if="offlineReady" class="notice notice-actions" role="status">
+      <span>图鉴和规则已可离线浏览。</span>
       <button class="text-button" type="button" @click="offlineReady = false">知道了</button>
     </div>
     <RouterView />
   </main>
   <footer class="site-footer shell">
-    <span>技能麻将</span>
+    <span>© {{ year }} bitdan · <a href="https://github.com/bitdan/skill-mahjong" target="_blank" rel="noopener">GitHub</a></span>
     <button v-if="installPrompt" type="button" class="footer-install" @click="install">安装到桌面</button>
     <RouterLink v-else-if="showIosHint" to="/rules#install">添加到主屏幕</RouterLink>
   </footer>

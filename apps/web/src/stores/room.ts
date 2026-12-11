@@ -1,14 +1,14 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
 import { io, type Socket } from 'socket.io-client'
-import type { Command, RoomAction, RoomSettings, RoomSnapshot, Seat, SnapshotAck } from '@skill-mahjong/shared'
+import type { Command, RoomAction, RoomRemoval, RoomSettings, RoomSnapshot, Seat, SnapshotAck } from '@skill-mahjong/shared'
 import { newId } from '../lib/id'
 
 const storageKey = 'skill-mahjong-seats-v1'
 
 interface Identity { roomCode: string, token: string }
 interface Admission extends Identity { snapshot: RoomSnapshot }
-interface ServerEvents { snapshot: (snapshot: RoomSnapshot) => void }
+interface ServerEvents { snapshot: (snapshot: RoomSnapshot) => void; removed: (removal: RoomRemoval) => void }
 interface ClientEvents { command: (command: Command, respond: (ack: SnapshotAck) => void) => void }
 
 class RequestError extends Error {
@@ -58,6 +58,8 @@ export const useRoomStore = defineStore('room', () => {
   const link = ref<'idle' | 'connecting' | 'syncing' | 'connected' | 'disconnected' | 'invalid'>('idle')
   const busy = ref(false)
   const serverOffset = ref(0)
+  // 座位被请离、房间关闭时的提示；设备同时忘掉这个房间
+  const removal = shallowRef<RoomRemoval>()
   const canSend = computed(() => network.value && link.value === 'connected' && !!snapshot.value && !busy.value)
   let socket: Socket<ServerEvents, ClientEvents> | undefined
   let syncSequence = 0
@@ -75,6 +77,22 @@ export const useRoomStore = defineStore('room', () => {
     try {
       localStorage.setItem(storageKey, JSON.stringify(remembered.value))
     } catch { /* The current page still retains its seat. */ }
+  }
+
+  // 凭证失效（房间关闭、座位被请离）：忘掉这个房间，首页不再显示「返回房间」
+  function invalidate(code: string, reason: RoomRemoval['reason'], message: string) {
+    suspend()
+    remember(code)
+    if (identity.value?.roomCode === code) identity.value = undefined
+    snapshot.value = undefined
+    unconfirmed = undefined
+    link.value = 'invalid'
+    error.value = ''
+    removal.value = { code, reason, message }
+  }
+
+  function closedCode(value: unknown) {
+    return !!value && typeof value === 'object' && 'code' in value && value.code === 'room_closed'
   }
 
   function hasIdentity(code: string): boolean {
@@ -125,10 +143,10 @@ export const useRoomStore = defineStore('room', () => {
       error.value = ''
     } catch (cause) {
       if (sequence !== syncSequence || session !== identity.value) return
-      if (cause instanceof RequestError && [401, 403, 404].includes(cause.status)) {
-        link.value = 'invalid'
-        snapshot.value = undefined
-        error.value = '这个房间或座位凭证已失效，请重新加入。'
+      if (cause instanceof RequestError && cause.status === 410) {
+        invalidate(session.roomCode, 'closed', '这个房间已关闭')
+      } else if (cause instanceof RequestError && [401, 403, 404].includes(cause.status)) {
+        invalidate(session.roomCode, 'kicked', '你在这个房间的座位已失效，可以重新加入')
       } else {
         link.value = 'disconnected'
         error.value = '同步房间失败，请重试。'
@@ -152,6 +170,7 @@ export const useRoomStore = defineStore('room', () => {
       void sync()
     })
     socket.on('snapshot', accept)
+    socket.on('removed', (notice) => { invalidate(notice.code, notice.reason, notice.message) })
     socket.on('disconnect', (reason) => {
       ++syncSequence
       link.value = 'disconnected'
@@ -159,10 +178,10 @@ export const useRoomStore = defineStore('room', () => {
     })
     socket.on('connect_error', (cause) => {
       const data: unknown = 'data' in cause ? cause.data : undefined
-      if (data && typeof data === 'object' && 'code' in data && data.code === 'unauthorized') {
-        link.value = 'invalid'
-        snapshot.value = undefined
-        error.value = '这个房间或座位凭证已失效，请重新加入。'
+      if (closedCode(data)) {
+        invalidate(session.roomCode, 'closed', '这个房间已关闭')
+      } else if (data && typeof data === 'object' && 'code' in data && data.code === 'unauthorized') {
+        invalidate(session.roomCode, 'kicked', '你在这个房间的座位已失效，可以重新加入')
       } else {
         link.value = 'disconnected'
         error.value = responseMessage(data) ?? '无法连接房间。恢复网络后可重试。'
@@ -203,6 +222,7 @@ export const useRoomStore = defineStore('room', () => {
       closeSocket()
       unconfirmed = undefined
       snapshot.value = undefined
+      removal.value = undefined
       identity.value = { roomCode: session.roomCode, token: session.token }
       remember(session.roomCode, identity.value)
       accept(session.snapshot)
@@ -250,6 +270,23 @@ export const useRoomStore = defineStore('room', () => {
     }
   }
 
+  // 主动离开：服务器上座位空出来，本机忘掉这个房间
+  async function leaveRoom() {
+    const code = identity.value?.roomCode
+    if (!code || !(await send({ type: 'leave' }))) return false
+    depart()
+    removal.value = undefined
+    return true
+  }
+
+  async function dissolve() {
+    const code = identity.value?.roomCode
+    if (!code || !(await send({ type: 'dissolve' }))) return false
+    depart()
+    removal.value = undefined
+    return true
+  }
+
   function depart() {
     suspend()
     if (identity.value) remember(identity.value.roomCode)
@@ -275,5 +312,5 @@ export const useRoomStore = defineStore('room', () => {
     if (document.visibilityState === 'visible' && wantConnection) connect()
   })
 
-  return { identity, snapshot, error, network, link, busy, canSend, serverOffset, hasIdentity, connect, open, suspend, enter, send, depart }
+  return { identity, snapshot, error, network, link, busy, canSend, serverOffset, removal, hasIdentity, connect, open, suspend, enter, send, depart, leaveRoom, dissolve }
 })

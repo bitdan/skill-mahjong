@@ -1,13 +1,14 @@
-import { and, eq, isNotNull } from 'drizzle-orm'
+import { and, eq, inArray, isNull, lt, not, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
 import { CARD_CATALOG_VERSION } from '@skill-mahjong/cards'
 import type { GameState } from '@skill-mahjong/core'
 import { defaultSettings, roomSettingsSchema } from '@skill-mahjong/shared'
 import type { RoomSettings, Seat } from '@skill-mahjong/shared'
-import { events, games, players, rooms } from './schema.ts'
+import { departures, events, games, players, rooms } from './schema.ts'
 
-const RULES_VERSION = 3
+// 4：只剩简单模式，旧版对局无法继续，房间回到大厅
+const RULES_VERSION = 4
 type PlayerRecord = typeof players.$inferSelect
 type EventRecord = Pick<typeof events.$inferInsert, 'actor' | 'actionId' | 'commandDigest' | 'kind'>
 
@@ -18,15 +19,12 @@ export interface RoomRecord {
   revision: number
   players: PlayerRecord[]
   game: GameState | null
+  closed: boolean
 }
 
 function normalizeSettings(settings: unknown): RoomSettings {
   const parsed = roomSettingsSchema.safeParse(settings)
   return parsed.success ? parsed.data : defaultSettings
-}
-
-function pendingDeadline(game: GameState) {
-  return game.pending?.deadline ?? null
 }
 
 export class PostgresRoomStore {
@@ -47,21 +45,30 @@ export class PostgresRoomStore {
       if (!room) return null
       const player = { roomCode: code, seat, nickname, tokenDigest }
       await tx.insert(players).values(player)
-      return { code, hostSeat: seat, settings, revision: room.revision, players: [player], game: null }
+      return { code, hostSeat: seat, settings, revision: room.revision, players: [player], game: null, closed: false }
     })
   }
 
-  async pendingRooms() {
-    return this.db.select({ code: games.roomCode, deadline: games.pendingDeadline })
-      .from(games)
-      .innerJoin(rooms, and(eq(rooms.code, games.roomCode), eq(rooms.currentGameId, games.id)))
-      .where(isNotNull(games.pendingDeadline))
+  async touch(code: string) {
+    await this.db.update(rooms).set({ lastActiveAt: sql`now()` }).where(and(eq(rooms.code, code), isNull(rooms.closedAt)))
+  }
+
+  // 关闭长时间没有操作、且没人在线的房间；数据全部保留，只是标记关闭
+  async closeIdle(before: Date, online: string[]) {
+    const idle = and(isNull(rooms.closedAt), lt(rooms.lastActiveAt, before))
+    const rows = await this.db.update(rooms)
+      .set({ closedAt: new Date(), closedReason: 'idle' })
+      .where(online.length ? and(idle, not(inArray(rooms.code, online))) : idle)
+      .returning({ code: rooms.code })
+    return rows.map((row) => row.code)
   }
 
   async lock<T>(
     code: string,
     work: (room: RoomRecord, mutation: {
       addPlayer: (player: PlayerRecord) => Promise<void>
+      removePlayer: (seat: Seat, reason: string) => Promise<void>
+      destroy: () => Promise<void>
       priorEvent: (actor: Seat | -1, actionId: string) => Promise<{ commandDigest: string | null } | undefined>
       commit: (next: RoomRecord, event: EventRecord) => Promise<void>
     }) => Promise<T>,
@@ -77,11 +84,25 @@ export class PostgresRoomStore {
       const storedGame = gameRows[0]
       // 旧版规则或卡表下的对局无法继续，房间回到大厅重新开局。
       const compatible = storedGame?.rulesVersion === RULES_VERSION && storedGame.catalogVersion === CARD_CATALOG_VERSION
-      const current = {
-        ...room, settings: normalizeSettings(room.settings), players: members, game: compatible ? storedGame.state : null,
+      const current: RoomRecord = {
+        code: room.code, hostSeat: room.hostSeat, revision: room.revision,
+        settings: normalizeSettings(room.settings), players: members, game: compatible ? storedGame.state : null,
+        closed: room.closedAt !== null,
       }
       return work(current, {
         addPlayer: async (player) => { await tx.insert(players).values(player) },
+        removePlayer: async (seat, reason) => {
+          const [player] = await tx.delete(players).where(and(eq(players.roomCode, code), eq(players.seat, seat))).returning()
+          if (player) await tx.insert(departures).values({ ...player, reason })
+        },
+        destroy: async () => {
+          await tx.update(rooms).set({ currentGameId: null }).where(eq(rooms.code, code))
+          await tx.delete(events).where(eq(events.roomCode, code))
+          await tx.delete(departures).where(eq(departures.roomCode, code))
+          await tx.delete(players).where(eq(players.roomCode, code))
+          await tx.delete(games).where(eq(games.roomCode, code))
+          await tx.delete(rooms).where(eq(rooms.code, code))
+        },
         priorEvent: async (actor, actionId) => {
           const [event] = await tx.select({ commandDigest: events.commandDigest }).from(events)
             .where(and(eq(events.roomCode, code), eq(events.actor, actor), eq(events.actionId, actionId)))
@@ -91,10 +112,10 @@ export class PostgresRoomStore {
           if (next.game && next.game !== current.game) {
             const game = next.game
             const data = {
-              status: game.status,
+              status: 'playing' as const,
               revision: next.revision,
               state: game,
-              pendingDeadline: pendingDeadline(game),
+              pendingDeadline: null,
             }
             if (game.id === room.currentGameId) {
               await tx.update(games).set({ ...data, updatedAt: new Date() }).where(eq(games.id, game.id))
@@ -110,9 +131,12 @@ export class PostgresRoomStore {
             }
           }
           await tx.update(rooms).set({
+            hostSeat: next.hostSeat,
             settings: next.settings,
             revision: next.revision,
             currentGameId: next.game?.id ?? null,
+            lastActiveAt: sql`now()`,
+            ...(next.closed && !current.closed ? { closedAt: new Date(), closedReason: event.kind } : {}),
           }).where(eq(rooms.code, code))
           await tx.insert(events).values({ ...event, roomCode: code, revision: next.revision, gameId: next.game?.id })
         },

@@ -6,7 +6,7 @@ import { Server } from 'socket.io'
 import { cards } from '@skill-mahjong/cards'
 import { GameRuleError } from '@skill-mahjong/core'
 import { commandSchema, createRoomSchema, joinRoomSchema } from '@skill-mahjong/shared'
-import type { RoomSnapshot, SnapshotAck } from '@skill-mahjong/shared'
+import type { RoomRemoval, RoomSnapshot, SnapshotAck } from '@skill-mahjong/shared'
 import { RoomError, RoomService, roomCode, seatToken } from './rooms.ts'
 import type { Identity } from './rooms.ts'
 import type { PostgresRoomStore } from './store.ts'
@@ -17,7 +17,7 @@ type ClientEvents = {
   command: (command: unknown, ack: Ack) => void
   snapshot: (ack: Ack) => void
 }
-type ServerEvents = { snapshot: (snapshot: RoomSnapshot) => void }
+type ServerEvents = { snapshot: (snapshot: RoomSnapshot) => void; removed: (removal: RoomRemoval) => void }
 
 interface ServerOptions {
   store: PostgresRoomStore
@@ -123,7 +123,7 @@ export function createServer({ store, logger = true, trustProxy, publicOrigin, w
 
   app.addHook('onReady', async () => {
     await store.checkConnection()
-    await rooms.recover()
+    rooms.start()
   })
 
   app.addHook('preClose', async () => {
@@ -249,7 +249,10 @@ export function createServer({ store, logger = true, trustProxy, publicOrigin, w
         (error: unknown) => ack(handleFailure(error)),
       )
     })
-    void rooms.watch(identity, socket.id, (snapshot) => { socket.emit('snapshot', snapshot) })
+    void rooms.watch(identity, socket.id, (snapshot) => { socket.emit('snapshot', snapshot) }, (removal) => {
+      socket.emit('removed', removal)
+      socket.disconnect(true)
+    })
       .catch(() => { socket.disconnect(true) })
     socket.on('disconnect', () => {
       void rooms.unwatch(identity.code, socket.id).catch(() => { app.log.error('Seat presence update failed') })

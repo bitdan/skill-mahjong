@@ -9,7 +9,8 @@ export default defineConfig({
   plugins: [
     vue(),
     VitePWA({
-      registerType: 'prompt',
+      // 发现新版本就直接切换并刷新，不再提示用户点「更新」；房间状态在服务器上，刷新后会自动重连
+      registerType: 'autoUpdate',
       injectRegister: false,
       manifest: {
         name: '技能麻将',
@@ -27,6 +28,8 @@ export default defineConfig({
       },
       workbox: {
         cleanupOutdatedCaches: true,
+        skipWaiting: true,
+        clientsClaim: true,
         globPatterns: ['**/*.{html,js,css,png,webp,woff2}'],
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api(?:\/|$)/, /^\/socket\.io(?:\/|$)/],

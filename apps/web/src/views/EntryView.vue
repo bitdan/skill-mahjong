@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { createRoomSchema, seats, type Seat } from '@skill-mahjong/shared'
+import { createRoomSchema, defaultSettings, seats, type Seat } from '@skill-mahjong/shared'
+import { usePoolStore } from '../stores/pool'
+import { poolSize } from '../lib/pool'
 import { seatNames } from '../lib/seats'
 import { useRoomStore } from '../stores/room'
 
@@ -9,6 +11,8 @@ const props = defineProps<{ create: boolean }>()
 const route = useRoute()
 const router = useRouter()
 const room = useRoomStore()
+const pools = usePoolStore()
+void pools.load()
 const code = ref('')
 const nickname = ref('')
 const seat = ref<Seat | ''>('')
@@ -37,7 +41,11 @@ async function submit() {
     validation.value = '请填写 1 至 20 个字符的有效昵称。'
     return
   }
-  const joined = await room.enter(input.data.nickname, props.create ? '' : normalizedCode.value, undefined, input.data.seat)
+  // 开房时带上图鉴里保存的牌池；牌池不够发起手牌就退回经典牌池
+  await pools.load()
+  const pool = poolSize(pools.pool) >= defaultSettings.initialCards * 4 ? pools.pool : defaultSettings.pool
+  const settings = props.create ? { ...defaultSettings, pool } : undefined
+  const joined = await room.enter(input.data.nickname, props.create ? '' : normalizedCode.value, settings, input.data.seat)
   if (joined) await router.push({ name: 'room', params: { code: joined } })
 }
 </script>

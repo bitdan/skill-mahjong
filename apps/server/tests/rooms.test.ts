@@ -1,10 +1,9 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { setTimeout as delay } from 'node:timers/promises'
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest'
 import { io, type Socket } from 'socket.io-client'
 import { Pool } from 'pg'
 import { defaultSettings } from '@skill-mahjong/shared'
-import type { CardInstance, Command, RoomSnapshot, SnapshotAck } from '@skill-mahjong/shared'
+import type { Command, RoomSnapshot, SnapshotAck } from '@skill-mahjong/shared'
 import { migrateDatabase } from '../src/database.ts'
 import { createServer } from '../src/server.ts'
 import { PostgresRoomStore } from '../src/store.ts'
@@ -40,7 +39,7 @@ async function post(path: string, body: object) {
 }
 
 // 默认关掉天象，让发牌张数和杠牌奖励可预测。
-async function roomOfFour(settings: object = { ...defaultSettings, mode: 'full', omens: false }): Promise<Session[]> {
+async function roomOfFour(settings: object = { ...defaultSettings, omens: false }): Promise<Session[]> {
   const created = await post('rooms', { nickname: '东家', settings })
   expect(created.status).toBe(201)
   const host = await created.json() as Session
@@ -156,8 +155,6 @@ describe.skipIf(!databaseUrl)('PostgreSQL rooms over HTTP and Socket.IO', () => 
     const [session] = await roomOfFour()
     const host = await connect(session!)
     expect((await command(host.client, host.snapshot, { type: 'start' })).ok).toBe(true)
-    const gameStarted = await socketSnapshot(host.client)
-    expect((await command(host.client, gameStarted, { type: 'awardKong', seat: 0 })).ok).toBe(true)
     const secondTab = await connect(session!)
     const before = await socketSnapshot(host.client)
     const actionId = randomUUID()
@@ -176,90 +173,35 @@ describe.skipIf(!databaseUrl)('PostgreSQL rooms over HTTP and Socket.IO', () => 
     const audit = await pool.query('SELECT count(*)::int AS count FROM game_events WHERE room_code = $1 AND kind = $2', [before.code, 'draw'])
     expect(audit.rows[0]?.count).toBe(1)
 
-    expect((await command(host.client, after, { type: 'end', winner: 0 })).ok).toBe(true)
-    const ended = await socketSnapshot(host.client)
-    expect((await command(host.client, ended, { type: 'restart' })).ok).toBe(true)
+    // 房主随时可以重新洗牌开新一局
+    expect((await command(host.client, after, { type: 'restart' })).ok).toBe(true)
     const restarted = await socketSnapshot(host.client)
     expect(restarted.game?.id).not.toBe(before.game?.id)
     expect(restarted.game?.hand).toHaveLength(2)
     const retriedAfterRestart = await command(host.client, before, draw, actionId)
     expect(retriedAfterRestart).toMatchObject({ ok: true, snapshot: { revision: restarted.revision, selfSeat: 0 } })
-    const reusedId = await command(host.client, restarted, { type: 'end' }, actionId)
+    const reusedId = await command(host.client, restarted, { type: 'restart' }, actionId)
     expect(reusedId).toMatchObject({ ok: false, code: 'action_id_conflict' })
     expect(await command(host.client, before, draw)).toMatchObject({ ok: false, code: 'stale_game' })
   }, 12_000)
 
-  test('recovers a submitted pass and commits a single timeout after restart', async () => {
-    const sessions = await roomOfFour({
-      ...defaultSettings,
-      mode: 'full',
-      omens: false,
-      pool: { mode: 'custom', copies: { '07': 20, '27': 20, '31': 20 } },
-      counterSeconds: 3,
-    })
-    const host = await connect(sessions[0]!)
+  test('a shown card reaches every seat and the game survives a server restart', async () => {
+    const sessions = await roomOfFour()
+    const connected = await Promise.all(sessions.map(connect))
+    const host = connected[0]!
     expect((await command(host.client, host.snapshot, { type: 'start' })).ok).toBe(true)
-    const gameId = (await socketSnapshot(host.client)).game!.id
-    // Make the scenario independent of the secure shuffle while preserving all card instances.
-    const saved = await pool.query<{ state: { deck: CardInstance[]; hands: CardInstance[][] } }>(
-      'SELECT state FROM games WHERE id = $1',
-      [gameId],
-    )
-    const state = saved.rows[0]!.state
-    const cards = [...state.deck, ...state.hands.flat()]
-    const assignment = [['07', '07'], ['27', '07'], ['31', '07'], ['07', '07']]
-    state.hands = assignment.map((hand) => hand.map((skillId) =>
-      cards.splice(cards.findIndex((card) => card.skillId === skillId), 1)[0]!))
-    state.deck = cards
-    await pool.query('UPDATE games SET state = $1 WHERE id = $2', [state, gameId])
-    const ready = await socketSnapshot(host.client)
-    // 推进回合只允许轮到的人或房主
-    const bystander = await connect(sessions[3]!)
-    const refused = await command(bystander.client, bystander.snapshot, { type: 'advance' })
-    expect(refused).toMatchObject({ ok: false, code: 'not_your_turn' })
-    bystander.client.disconnect()
-    const card = ready.game!.hand.find((entry) => entry.skillId === '07')!
-    const played = await command(host.client, ready, {
-      type: 'play',
-      cardInstanceId: card.instanceId,
-      options: { targets: [1], conditionsConfirmed: true },
-    })
-    expect(played.ok).toBe(true)
-    const pending = (await socketSnapshot(host.client)).game!.pending!
-    expect(pending.counters).toHaveLength(0)
-    const observer = await connect(sessions[2]!)
-    const cancellation = observer.snapshot.game!.hand.find((entry) => entry.skillId === '31')!
-    const response = await command(observer.client, observer.snapshot, { type: 'pass', pendingId: pending.id })
-    expect(response).toMatchObject({ ok: true, snapshot: { game: { pending: { myResponded: true } } } })
+    const south = connected[1]!
+    const ready = await socketSnapshot(south.client)
+    const card = ready.game!.hand[0]!
+    expect((await command(south.client, ready, { type: 'show', cardInstanceId: card.instanceId, target: 2 })).ok).toBe(true)
+    const seen = await socketSnapshot(connected[3]!.client)
+    expect(seen.game?.lastShown).toMatchObject({ skillId: card.skillId, seat: 1, target: 2 })
 
     await closeServer()
     await startServer()
-    const target = await connect(sessions[1]!)
-    expect(target.snapshot.game?.pending).toMatchObject({ id: pending.id, deadline: pending.deadline })
-    expect(target.snapshot.game?.pending?.counters).toHaveLength(target.snapshot.game?.hand.filter((entry) => entry.skillId === '27').length ?? 0)
-    const observerRestored = await connect(sessions[2]!)
-    expect(observerRestored.snapshot.game?.pending?.myResponded).toBe(true)
-    expect(observerRestored.snapshot.game?.hand.some((entry) => entry.instanceId === cancellation.instanceId)).toBe(true)
-    await closeServer()
-
-    await delay(Math.max(0, pending.deadline - Date.now() + 20))
-    await startServer()
-    const restored = await connect(sessions[0]!)
-    expect(restored.snapshot.game?.pending).toBeNull()
-    // 没人反制，横刀夺爱生效，等待线下确认
-    expect(restored.snapshot.game?.status).toBe('confirming')
-    expect(restored.snapshot.game?.discardCount).toBe(1)
-    expect(restored.snapshot.game?.hand.some((entry) => entry.instanceId === card.instanceId)).toBe(false)
-    const restoredObserver = await connect(sessions[2]!)
-    expect(restoredObserver.snapshot.game?.hand.some((entry) => entry.instanceId === cancellation.instanceId)).toBe(true)
-
-    await closeServer()
-    await startServer()
-    const audit = await pool.query<{ total: number }>(
-      'SELECT count(*)::int AS total FROM game_events WHERE game_id = $1 AND kind = $2',
-      [gameId, 'counter_timeout'],
-    )
-    expect(audit.rows[0]?.total).toBe(1)
+    const restored = await connect(sessions[1]!)
+    expect(restored.snapshot.game?.hand).toHaveLength(1)
+    expect(restored.snapshot.game?.lastShown?.skillId).toBe(card.skillId)
   }, 12_000)
 
   test('rejects a different browser origin for HTTP and Socket.IO', async () => {
@@ -287,5 +229,62 @@ describe.skipIf(!databaseUrl)('PostgreSQL rooms over HTTP and Socket.IO', () => 
     client.connect()
     await expect(rejected).resolves.toBeInstanceOf(Error)
     expect(client.connected).toBe(false)
+  })
+
+  test('leaving frees the seat, discards the hand and hands over host; a newcomer is dealt in', async () => {
+    const sessions = await roomOfFour({ ...defaultSettings, omens: false })
+    const connected = await Promise.all(sessions.map(connect))
+    const host = connected[0]!
+    expect((await command(host.client, await socketSnapshot(host.client), { type: 'start' })).ok).toBe(true)
+    const removed = new Promise<{ reason: string }>((resolve) => { host.client.once('removed', resolve) })
+    const left = await command(host.client, await socketSnapshot(host.client), { type: 'leave' })
+    expect(left.ok).toBe(true)
+    await expect(removed).resolves.toMatchObject({ reason: 'left' })
+    const south = await socketSnapshot(connected[1]!.client)
+    expect(south.players.map((player) => player.seat)).toEqual([1, 2, 3])
+    expect(south.hostSeat).toBe(1)
+    expect(south.game?.discardCount).toBe(2)
+    // 原来的凭证作废
+    expect((await fetch(`${address}/api/rooms/${sessions[0]!.roomCode}`, { headers: { authorization: `Bearer ${sessions[0]!.token}` } })).status).toBe(401)
+    const joined = await post(`rooms/${sessions[0]!.roomCode}/join`, { nickname: '新东家' })
+    expect(joined.status).toBe(200)
+    const newcomer = await joined.json() as Session
+    expect(newcomer.snapshot.selfSeat).toBe(0)
+    expect(newcomer.snapshot.game?.hand).toHaveLength(2)
+  })
+
+  test('host can transfer, kick and dissolve; dissolving deletes the room', async () => {
+    const sessions = await roomOfFour({ ...defaultSettings, omens: false })
+    const connected = await Promise.all(sessions.map(connect))
+    const host = connected[0]!
+    const notHost = await command(connected[2]!.client, connected[2]!.snapshot, { type: 'kick', seat: 3 })
+    expect(notHost).toMatchObject({ ok: false, code: 'host_only' })
+    const kickedNotice = new Promise<{ reason: string }>((resolve) => { connected[3]!.client.once('removed', resolve) })
+    expect((await command(host.client, await socketSnapshot(host.client), { type: 'kick', seat: 3 })).ok).toBe(true)
+    await expect(kickedNotice).resolves.toMatchObject({ reason: 'kicked' })
+    expect((await command(host.client, await socketSnapshot(host.client), { type: 'transferHost', seat: 2 })).ok).toBe(true)
+    const west = connected[2]!
+    expect((await socketSnapshot(west.client)).hostSeat).toBe(2)
+    const closedNotice = new Promise<{ reason: string }>((resolve) => { connected[1]!.client.once('removed', resolve) })
+    expect((await command(west.client, await socketSnapshot(west.client), { type: 'dissolve' })).ok).toBe(true)
+    await expect(closedNotice).resolves.toMatchObject({ reason: 'closed' })
+    const refreshed = await fetch(`${address}/api/rooms/${sessions[0]!.roomCode}`, { headers: { authorization: `Bearer ${sessions[1]!.token}` } })
+    expect(refreshed.status).toBe(410)
+    expect((await post(`rooms/${sessions[0]!.roomCode}/join`, { nickname: '迟到' })).status).toBe(404)
+    // 解散后房间的数据全部删除
+    for (const table of ['rooms', 'room_players', 'room_departures', 'games', 'game_events']) {
+      const column = table === 'rooms' ? 'code' : 'room_code'
+      const left = await pool.query(`select count(*)::int as n from ${table} where ${column} = $1`, [sessions[0]!.roomCode])
+      expect(left.rows[0].n).toBe(0)
+    }
+  })
+
+  test('idle rooms with nobody online are closed but kept', async () => {
+    const [host] = await roomOfFour({ ...defaultSettings, omens: false })
+    const store = new PostgresRoomStore(pool)
+    expect(await store.closeIdle(new Date(Date.now() + 60_000), [])).toContain(host!.roomCode)
+    const row = await pool.query('select closed_reason from rooms where code = $1', [host!.roomCode])
+    expect(row.rows[0].closed_reason).toBe('idle')
+    expect((await post(`rooms/${host!.roomCode}/join`, { nickname: '迟到' })).status).toBe(410)
   })
 })

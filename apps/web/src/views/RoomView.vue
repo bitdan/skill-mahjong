@@ -4,7 +4,6 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import ModalDialog from '../components/ModalDialog.vue'
 import PlayerSeats from '../components/PlayerSeats.vue'
 import RoomLobby from '../components/RoomLobby.vue'
-import RoomGame from '../components/RoomGame.vue'
 import SimpleTable from '../components/SimpleTable.vue'
 import { useRoomStore } from '../stores/room'
 
@@ -12,6 +11,9 @@ const route = useRoute()
 const router = useRouter()
 const room = useRoomStore()
 const leaving = ref(false)
+const dissolving = ref(false)
+const isHost = computed(() => !!current.value && current.value.selfSeat === current.value.hostSeat)
+const removal = computed(() => room.removal?.code === code.value ? room.removal : undefined)
 const code = computed(() => String(route.params.code ?? '').toUpperCase())
 const hasSeat = computed(() => room.identity?.roomCode === code.value)
 const current = computed(() => hasSeat.value && room.snapshot?.code === code.value ? room.snapshot : undefined)
@@ -24,8 +26,11 @@ watch(code, (target) => {
 onUnmounted(() => room.suspend())
 
 async function leave() {
-  room.depart()
-  await router.push('/')
+  if (await room.leaveRoom()) await router.push('/')
+}
+
+async function dissolve() {
+  if (await room.dissolve()) await router.push('/')
 }
 
 async function rejoin() {
@@ -43,7 +48,12 @@ async function rejoin() {
       </div>
       <span v-if="hasSeat" role="status" class="connection" :class="{ 'connection-live': room.link === 'connected' }">{{ room.network ? linkLabels[room.link] : '设备离线' }}</span>
     </div>
-    <div v-if="!hasSeat" class="panel flow">
+    <div v-if="removal" class="panel flow">
+      <p class="notice warning" role="alert">{{ removal.message }}</p>
+      <RouterLink v-if="removal.reason !== 'closed'" class="button button-primary" :to="{ name: 'join', params: { code } }">重新加入这个房间</RouterLink>
+      <RouterLink class="button button-secondary" to="/">返回首页</RouterLink>
+    </div>
+    <div v-else-if="!hasSeat" class="panel flow">
       <p>请加入房间并选定一个座位。</p>
       <RouterLink class="button button-primary" :to="{ name: 'join', params: { code } }">加入这个房间</RouterLink>
     </div>
@@ -60,19 +70,28 @@ async function rejoin() {
       <template v-if="current">
         <PlayerSeats :room="current" />
         <RoomLobby v-if="!current.game" :snapshot="current" />
-        <SimpleTable v-else-if="current.game.mode === 'simple'" :key="`simple-${current.game.id}`" :snapshot="current" :game="current.game" />
-        <RoomGame v-else :key="current.game.id" :snapshot="current" :game="current.game" />
+        <SimpleTable v-else :key="current.game.id" :snapshot="current" :game="current.game" />
       </template>
       <div class="actions">
         <RouterLink class="button button-secondary" to="/">返回首页</RouterLink>
-        <button type="button" class="text-button leave" @click="leaving = true">清除此设备的座位凭证</button>
+        <button type="button" class="text-button leave" :disabled="!room.canSend" @click="room.error = ''; leaving = true">离开房间</button>
+        <button v-if="isHost" type="button" class="text-button leave" :disabled="!room.canSend" @click="room.error = ''; dissolving = true">解散房间</button>
       </div>
     </template>
     <ModalDialog v-if="leaving" title="离开房间" @dismiss="leaving = false">
-      <p>清除本机座位凭证后，你将无法使用此设备恢复当前座位。</p>
+      <p>离开后你的座位会空出来，{{ current?.game ? '手里的技能牌进入弃牌堆，' : '' }}别人可以坐进来。{{ isHost ? '房主会转给下一位玩家。' : '' }}只是暂时走开的话不用点，关掉页面再回来会自动回到座位。</p>
+      <p v-if="room.error" class="notice warning" role="alert">{{ room.error }}</p>
       <div class="actions">
-        <button type="button" class="button button-danger" @click="leave">确认清除</button>
-        <button type="button" class="button button-secondary" @click="leaving = false">保留座位</button>
+        <button type="button" class="button button-danger" :disabled="!room.canSend" @click="leave">确认离开</button>
+        <button type="button" class="button button-secondary" @click="leaving = false">留下</button>
+      </div>
+    </ModalDialog>
+    <ModalDialog v-if="dissolving" title="解散房间" @dismiss="dissolving = false">
+      <p>解散后房间立即关闭，所有人都会退出，房号不能再进入。</p>
+      <p v-if="room.error" class="notice warning" role="alert">{{ room.error }}</p>
+      <div class="actions">
+        <button type="button" class="button button-danger" :disabled="!room.canSend" @click="dissolve">确认解散</button>
+        <button type="button" class="button button-secondary" @click="dissolving = false">取消</button>
       </div>
     </ModalDialog>
   </section>

@@ -5,6 +5,7 @@ import { seats, type GameView, type RoomSnapshot, type Seat } from '@skill-mahjo
 import { playerName } from '../lib/seats'
 import { useRoomStore } from '../stores/room'
 import ModalDialog from './ModalDialog.vue'
+import RoomSettingsChips from './RoomSettingsChips.vue'
 import SkillCard from './SkillCard.vue'
 import SkillInfo from './SkillInfo.vue'
 
@@ -137,6 +138,8 @@ async function restart() {
 
     <section v-if="host" class="panel flow">
       <h2>房主操作</h2>
+      <RoomSettingsChips :snapshot="snapshot" />
+      <p class="muted">改设置从下一局开始生效。</p>
       <button type="button" class="button button-danger" :disabled="!room.canSend" @click="restarting = true">重新洗牌，开新一局</button>
     </section>
 

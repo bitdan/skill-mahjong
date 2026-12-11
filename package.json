@@ -2,6 +2,7 @@
   "name": "skill-mahjong",
   "version": "0.1.0",
   "private": true,
+  "license": "UNLICENSED",
   "type": "module",
   "packageManager": "pnpm@10.13.1",
   "engines": { "node": ">=24 <25" },
