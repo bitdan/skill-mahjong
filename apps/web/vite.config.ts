@@ -2,6 +2,9 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { VitePWA } from 'vite-plugin-pwa'
 
+// 开发时可以用 API_PROXY_TARGET 把请求转给另一个后端，例如本地跑的新版服务。
+const apiTarget = process.env.API_PROXY_TARGET || 'http://127.0.0.1:3000'
+
 export default defineConfig({
   plugins: [
     vue(),
@@ -32,8 +35,8 @@ export default defineConfig({
   ],
   server: {
     proxy: {
-      '/api': { target: 'http://127.0.0.1:3000', changeOrigin: false },
-      '/socket.io': { target: 'http://127.0.0.1:3000', changeOrigin: false, ws: true },
+      '/api': { target: apiTarget, changeOrigin: false },
+      '/socket.io': { target: apiTarget, changeOrigin: false, ws: true },
     },
   },
 })

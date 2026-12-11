@@ -39,7 +39,8 @@ async function post(path: string, body: object) {
   })
 }
 
-async function roomOfFour(settings?: object): Promise<Session[]> {
+// 默认关掉天象，让发牌张数和杠牌奖励可预测。
+async function roomOfFour(settings: object = { ...defaultSettings, omens: false }): Promise<Session[]> {
   const created = await post('rooms', { nickname: '东家', settings })
   expect(created.status).toBe(201)
   const host = await created.json() as Session
@@ -126,7 +127,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL rooms over HTTP and Socket.IO', () => 
     for (const snapshot of snapshots) {
       expect(snapshot.players.every((player) => player.cardCount === 2)).toBe(true)
       expect(snapshot.players.every((player) => player.connected)).toBe(true)
-      expect(snapshot.game?.deckCount).toBe(72)
+      expect(snapshot.game?.deckCount).toBe(83)
       expect(snapshot.game).not.toHaveProperty('hands')
       expect(snapshot.game).not.toHaveProperty('deck')
       expect(snapshot.game).not.toHaveProperty('counterResponses')
@@ -188,10 +189,11 @@ describe.skipIf(!databaseUrl)('PostgreSQL rooms over HTTP and Socket.IO', () => 
     expect(await command(host.client, before, draw)).toMatchObject({ ok: false, code: 'stale_game' })
   }, 12_000)
 
-  test('recovers a submitted counter and commits a single timeout after restart', async () => {
+  test('recovers a submitted pass and commits a single timeout after restart', async () => {
     const sessions = await roomOfFour({
       ...defaultSettings,
-      pool: { mode: 'custom', copies: { '09': 20, '25': 20, '29': 20 } },
+      omens: false,
+      pool: { mode: 'custom', copies: { '07': 20, '27': 20, '31': 20 } },
       counterSeconds: 3,
     })
     const host = await connect(sessions[0]!)
@@ -204,7 +206,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL rooms over HTTP and Socket.IO', () => 
     )
     const state = saved.rows[0]!.state
     const cards = [...state.deck, ...state.hands.flat()]
-    const assignment = [['09', '09'], ['25', '09'], ['29', '09'], ['09', '09']]
+    const assignment = [['07', '07'], ['27', '07'], ['31', '07'], ['07', '07']]
     state.hands = assignment.map((hand) => hand.map((skillId) =>
       cards.splice(cards.findIndex((card) => card.skillId === skillId), 1)[0]!))
     state.deck = cards
@@ -213,7 +215,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL rooms over HTTP and Socket.IO', () => 
     const advanced = await command(host.client, beforeDraw, { type: 'advance' })
     expect(advanced.ok).toBe(true)
     const ready = await socketSnapshot(host.client)
-    const card = ready.game!.hand.find((entry) => entry.skillId === '09')!
+    const card = ready.game!.hand.find((entry) => entry.skillId === '07')!
     const played = await command(host.client, ready, {
       type: 'play',
       cardInstanceId: card.instanceId,
@@ -223,17 +225,15 @@ describe.skipIf(!databaseUrl)('PostgreSQL rooms over HTTP and Socket.IO', () => 
     const pending = (await socketSnapshot(host.client)).game!.pending!
     expect(pending.counters).toHaveLength(0)
     const observer = await connect(sessions[2]!)
-    const cancellation = observer.snapshot.game!.hand.find((entry) => entry.skillId === '29')!
-    const response = await command(observer.client, observer.snapshot, {
-      type: 'counter', pendingId: pending.id, cardInstanceId: cancellation.instanceId,
-    })
+    const cancellation = observer.snapshot.game!.hand.find((entry) => entry.skillId === '31')!
+    const response = await command(observer.client, observer.snapshot, { type: 'pass', pendingId: pending.id })
     expect(response).toMatchObject({ ok: true, snapshot: { game: { pending: { myResponded: true } } } })
 
     await closeServer()
     await startServer()
     const target = await connect(sessions[1]!)
     expect(target.snapshot.game?.pending).toMatchObject({ id: pending.id, deadline: pending.deadline })
-    expect(target.snapshot.game?.pending?.counters).toHaveLength(target.snapshot.game?.hand.filter((entry) => entry.skillId === '25').length ?? 0)
+    expect(target.snapshot.game?.pending?.counters).toHaveLength(target.snapshot.game?.hand.filter((entry) => entry.skillId === '27').length ?? 0)
     const observerRestored = await connect(sessions[2]!)
     expect(observerRestored.snapshot.game?.pending?.myResponded).toBe(true)
     expect(observerRestored.snapshot.game?.hand.some((entry) => entry.instanceId === cancellation.instanceId)).toBe(true)
@@ -243,11 +243,12 @@ describe.skipIf(!databaseUrl)('PostgreSQL rooms over HTTP and Socket.IO', () => 
     await startServer()
     const restored = await connect(sessions[0]!)
     expect(restored.snapshot.game?.pending).toBeNull()
-    expect(restored.snapshot.game?.status).toBe('playing')
-    expect(restored.snapshot.game?.discardCount).toBe(2)
+    // 没人反制，横刀夺爱生效，等待线下确认
+    expect(restored.snapshot.game?.status).toBe('confirming')
+    expect(restored.snapshot.game?.discardCount).toBe(1)
     expect(restored.snapshot.game?.hand.some((entry) => entry.instanceId === card.instanceId)).toBe(false)
     const restoredObserver = await connect(sessions[2]!)
-    expect(restoredObserver.snapshot.game?.hand.some((entry) => entry.instanceId === cancellation.instanceId)).toBe(false)
+    expect(restoredObserver.snapshot.game?.hand.some((entry) => entry.instanceId === cancellation.instanceId)).toBe(true)
 
     await closeServer()
     await startServer()

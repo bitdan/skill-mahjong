@@ -4,10 +4,18 @@ export const seats = [0, 1, 2, 3] as const
 export const seatSchema = z.union(seats.map((seat) => z.literal(seat)))
 export type Seat = (typeof seats)[number]
 
-export const skillIdSchema = z.string().regex(/^(?:0[1-9]|[1-3][0-9]|40)$/)
+export const skillIdSchema = z.string().regex(/^(?:0[1-9]|[12][0-9]|3[0-8])$/)
 const identifier = z.string().min(1).max(120)
 const cardReference = { cardInstanceId: identifier }
 const tile = z.string().regex(/^(?:[1-9][万筒条]|[东南西北中发白])$/)
+const suit = z.enum(['万', '筒', '条'])
+
+export const omenIds = [
+  'blood_moon', 'harvest', 'famine', 'storm', 'reverse', 'shuffle_seats',
+  'mirror', 'carnival', 'silence', 'rush', 'mercy', 'greed',
+] as const
+export const omenIdSchema = z.enum(omenIds)
+export type OmenId = z.infer<typeof omenIdSchema>
 
 export const poolSchema = z.discriminatedUnion('mode', [
   z.strictObject({ mode: z.literal('classic') }),
@@ -23,9 +31,16 @@ export const roomSettingsSchema = z.strictObject({
   initialCards: z.number().int().min(0).max(10),
   handLimit: z.number().int().min(1).max(20),
   counterSeconds: z.number().int().min(1).max(60),
-  activeLimit: z.number().int().min(1).max(4),
+  // 0 表示不限次数
+  activeLimit: z.number().int().min(0).max(10),
   kongBonus: z.number().int().min(0).max(4),
+  // 被碰、被杠的玩家补牌数
+  claimBonus: z.number().int().min(0).max(4).default(1),
   bonusEveryRounds: z.number().int().min(0).max(20),
+  // 每局开局随机翻一张天象牌
+  omens: z.boolean().default(true),
+  // 房主指定的天象；不填则随机
+  fixedOmen: omenIdSchema.optional(),
 }).refine((settings) => settings.initialCards <= settings.handLimit, {
   message: '初始技能牌数不能超过持有上限',
   path: ['initialCards'],
@@ -38,9 +53,11 @@ export const defaultSettings: RoomSettings = {
   initialCards: 2,
   handLimit: 4,
   counterSeconds: 10,
-  activeLimit: 1,
+  activeLimit: 0,
   kongBonus: 1,
-  bonusEveryRounds: 4,
+  claimBonus: 1,
+  bonusEveryRounds: 0,
+  omens: true,
 }
 
 const nickname = z.string().trim().min(1).max(20).regex(/^[^\p{Cc}\p{Cf}]+$/u)
@@ -54,7 +71,7 @@ export const joinRoomSchema = z.strictObject({ nickname, seat: seatSchema.option
 export const playOptionsSchema = z.strictObject({
   targets: z.array(seatSchema).max(3).optional(),
   tile: tile.optional(),
-  choice: z.enum(['wild_win', 'banish', 'exchange']).optional(),
+  suit: suit.optional(),
   amount: z.number().int().min(1).max(3).optional(),
   conditionsConfirmed: z.boolean(),
 })
@@ -67,8 +84,6 @@ const gameActions = [
   z.strictObject({
     type: z.literal('counter'), pendingId: identifier, ...cardReference,
     target: seatSchema.optional(),
-    insert: z.strictObject({ ...cardReference, options: playOptionsSchema }).optional(),
-    conditionsConfirmed: z.boolean().optional(),
   }),
   z.strictObject({ type: z.literal('pass'), pendingId: identifier }),
   z.strictObject({
@@ -79,13 +94,15 @@ const gameActions = [
   z.strictObject({ type: z.literal('expireWild'), effectId: identifier.optional() }),
   z.strictObject({
     type: z.literal('advance'), nextSeat: seatSchema.optional(),
-    claimed: z.boolean().optional(), replacementDraw: z.boolean().optional(), replayable: z.boolean().optional(),
+    claimed: z.boolean().optional(), replacementDraw: z.boolean().optional(),
   }),
   z.strictObject({
     type: z.literal('awardKong'), seat: seatSchema, ordinal: z.number().int().min(1).max(4).optional(),
   }),
   z.strictObject({ type: z.literal('completeRound') }),
-  z.strictObject({ type: z.literal('end'), winner: seatSchema.optional() }),
+  z.strictObject({ type: z.literal('keepCard'), ...cardReference }),
+  z.strictObject({ type: z.literal('triggerCurse'), effectId: identifier, seat: seatSchema }),
+  z.strictObject({ type: z.literal('end'), winner: seatSchema.optional(), dealtIn: seatSchema.optional() }),
 ] as const
 
 export const gameActionSchema = z.discriminatedUnion('type', gameActions)
@@ -129,12 +146,30 @@ export interface ActiveEffect {
   targets: Seat[]
   description: string
   remaining?: number
+  tile?: string
+  suit?: string
+  keepCardId?: string
 }
 
 export interface CounterOption {
   cardInstanceId: string
   validTargets: Seat[]
-  insert: boolean
+}
+
+export interface ChainLinkView {
+  seat: Seat
+  skillId: string
+  target?: Seat
+}
+
+
+export interface GameResult {
+  winner: Seat | null
+  dealtIn: Seat | null
+  coWinners: Seat[]
+  coLosers: Seat[]
+  nextBonus: number[]
+  kept: (string | null)[]
 }
 
 export interface PendingView {
@@ -145,6 +180,9 @@ export interface PendingView {
   effectiveSkillId: string
   targets: Seat[]
   options: PlayOptions
+  chain: ChainLinkView[]
+  effectiveActor: Seat
+  effectiveTargets: Seat[]
   myResponded: boolean
   counters: CounterOption[]
 }
@@ -173,13 +211,19 @@ export interface GameView {
   activeUsed: number
   mustDiscard: boolean
   canCompleteRound: boolean
-  canReplay: boolean
   lastSkillId: string | null
   pending: PendingView | null
   confirmation: ConfirmationView | null
   effects: ActiveEffect[]
   logs: GameLog[]
   winner: Seat | null
+  // 按顺时针排列的实际座次（换座、换防会改变它）
+  order: Seat[]
+  omen: OmenId | null
+  handLimit: number
+  activeLimit: number
+  result: GameResult | null
+  revealedHands: CardInstance[][] | null
 }
 
 export interface RoomSnapshot {

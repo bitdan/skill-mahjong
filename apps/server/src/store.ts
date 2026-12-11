@@ -3,10 +3,11 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
 import { CARD_CATALOG_VERSION } from '@skill-mahjong/cards'
 import type { GameState } from '@skill-mahjong/core'
+import { defaultSettings, roomSettingsSchema } from '@skill-mahjong/shared'
 import type { RoomSettings, Seat } from '@skill-mahjong/shared'
 import { events, games, players, rooms } from './schema.ts'
 
-const RULES_VERSION = 1
+const RULES_VERSION = 2
 type PlayerRecord = typeof players.$inferSelect
 type EventRecord = Pick<typeof events.$inferInsert, 'actor' | 'actionId' | 'commandDigest' | 'kind'>
 
@@ -17,6 +18,11 @@ export interface RoomRecord {
   revision: number
   players: PlayerRecord[]
   game: GameState | null
+}
+
+function normalizeSettings(settings: unknown): RoomSettings {
+  const parsed = roomSettingsSchema.safeParse(settings)
+  return parsed.success ? parsed.data : defaultSettings
 }
 
 function pendingDeadline(game: GameState) {
@@ -69,10 +75,11 @@ export class PostgresRoomStore {
         ? await tx.select().from(games).where(eq(games.id, room.currentGameId))
         : []
       const storedGame = gameRows[0]
-      if (storedGame && (storedGame.rulesVersion !== RULES_VERSION || storedGame.catalogVersion !== CARD_CATALOG_VERSION)) {
-        throw new Error('Stored game requires a rules or card catalog migration')
+      // 旧版规则或卡表下的对局无法继续，房间回到大厅重新开局。
+      const compatible = storedGame?.rulesVersion === RULES_VERSION && storedGame.catalogVersion === CARD_CATALOG_VERSION
+      const current = {
+        ...room, settings: normalizeSettings(room.settings), players: members, game: compatible ? storedGame.state : null,
       }
-      const current = { ...room, players: members, game: storedGame?.state ?? null }
       return work(current, {
         addPlayer: async (player) => { await tx.insert(players).values(player) },
         priorEvent: async (actor, actionId) => {

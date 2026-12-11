@@ -228,7 +228,7 @@ export class RoomService {
           throw new RoomError('invalid_room_state', '当前房间状态无法开局')
         }
         if (room.players.length !== seats.length) throw new RoomError('players_required', '需要四人入座才能开局')
-        next.game = startGame(room.settings, context(), room.hostSeat)
+        next.game = startGame(room.settings, context(), room.hostSeat, game?.result ?? undefined)
         break
       default:
         if (!game) throw new RoomError('game_required', '房间尚未开局')

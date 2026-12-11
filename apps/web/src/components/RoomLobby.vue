@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef } from 'vue'
 import QrcodeVue from 'qrcode.vue'
+import { getOmen, omens } from '@skill-mahjong/cards'
 import { roomSettingsSchema, type RoomSettings, type RoomSnapshot } from '@skill-mahjong/shared'
 import { useRoomStore } from '../stores/room'
 import { poolNames, poolSize } from '../lib/pool'
@@ -20,11 +21,25 @@ const allConnected = computed(() => props.snapshot.players.every((player) => pla
 const numberFields = [
   { key: 'initialCards', label: '起手技能牌', min: 0, max: 10 },
   { key: 'handLimit', label: '技能牌上限', min: 1, max: 20 },
-  { key: 'activeLimit', label: '每回合主动技能额度', min: 1, max: 4 },
+  { key: 'activeLimit', label: '每回合主动技能（0 为不限）', min: 0, max: 10 },
   { key: 'counterSeconds', label: '反制窗口（秒）', min: 1, max: 60 },
-  { key: 'kongBonus', label: '每杠奖励牌数', min: 0, max: 4 },
+  { key: 'kongBonus', label: '杠牌补牌数', min: 0, max: 4 },
+  { key: 'claimBonus', label: '被碰杠补牌数', min: 0, max: 4 },
   { key: 'bonusEveryRounds', label: '每隔几圈补牌（0 为关闭）', min: 0, max: 20 },
 ] as const
+const omenLabel = computed(() => {
+  const { omens: enabled, fixedOmen } = props.snapshot.settings
+  if (!enabled) return '关闭'
+  return fixedOmen ? `指定「${getOmen(fixedOmen)?.name}」` : '每局随机'
+})
+
+function setOmen(value: string) {
+  if (!draft.value) return
+  const next = { ...draft.value, omens: value !== 'off' }
+  delete next.fixedOmen
+  if (value !== 'off' && value !== 'random') next.fixedOmen = value as NonNullable<RoomSettings['fixedOmen']>
+  draft.value = next
+}
 
 function edit() {
   validation.value = ''
@@ -74,8 +89,9 @@ async function saveSettings() {
       <dl class="details">
         <dt>牌池</dt><dd>{{ poolNames[snapshot.settings.pool.mode] }} · {{ poolSize(snapshot.settings.pool) }} 张</dd>
         <template v-for="field in numberFields" :key="field.key">
-          <dt>{{ field.label }}</dt><dd>{{ snapshot.settings[field.key] }}</dd>
+          <dt>{{ field.label }}</dt><dd>{{ snapshot.settings[field.key] ?? 0 }}</dd>
         </template>
+        <dt>天象牌</dt><dd>{{ omenLabel }}</dd>
       </dl>
       <div v-if="isHost" class="actions">
         <button type="button" class="button button-secondary" :disabled="!room.canSend" @click="edit">调整设置</button>
@@ -90,6 +106,11 @@ async function saveSettings() {
             <input type="number" :value="draft[field.key]" :min="field.min" :max="field.max" step="1" required @input="draft = { ...draft!, [field.key]: ($event.target as HTMLInputElement).valueAsNumber }" />
           </label>
         </div>
+        <label class="field">天象牌<select :value="!draft.omens ? 'off' : draft.fixedOmen ?? 'random'" @change="setOmen(($event.target as HTMLSelectElement).value)">
+          <option value="random">每局随机翻一张</option>
+          <option value="off">关闭</option>
+          <option v-for="omen in omens" :key="omen.id" :value="omen.id">指定「{{ omen.name }}」：{{ omen.summary }}</option>
+        </select></label>
         <details class="settings-pool">
           <summary>调整牌池 <span>{{ poolNames[draft.pool.mode] }} · {{ poolSize(draft.pool) }} 张</span></summary>
           <PoolEditor :model-value="draft.pool" :min-cards="Math.max(1, draft.initialCards * 4)" @update:model-value="draft = { ...draft!, pool: $event }" />

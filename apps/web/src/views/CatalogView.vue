@@ -12,7 +12,7 @@ onMounted(() => local.load())
 <template>
   <section class="flow">
     <div class="page-heading">
-      <div><h1>技能图鉴</h1><p>40 种技能。此处调整的牌池用于单机模式。</p></div>
+      <div><h1>技能图鉴</h1><p>38 种技能，91 张。此处调整的牌池用于单机模式。</p></div>
       <RouterLink class="button button-secondary" to="/local">单机抽卡 <span aria-hidden="true">→</span></RouterLink>
     </div>
     <p v-if="local.saveError" class="notice warning" role="status">{{ local.saveError }}</p>

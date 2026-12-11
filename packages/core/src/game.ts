@@ -1,57 +1,131 @@
 import { CARD_CATALOG_VERSION, getCard } from '@skill-mahjong/cards'
-import { roomSettingsSchema, seats } from '@skill-mahjong/shared'
-import type { CardInstance, GameAction, GameView, RoomSettings, Seat } from '@skill-mahjong/shared'
-import { discardCard, makeDeckState, takeCards } from './deck.ts'
+import { omenIds, roomSettingsSchema, seats } from '@skill-mahjong/shared'
+import type { CardInstance, GameAction, GameResult, GameView, OmenId, RoomSettings, Seat } from '@skill-mahjong/shared'
+import { discardCard, makeDeckState, shuffleCards, takeCards } from './deck.ts'
 import {
-  clearWildEffect, confirmationSeats, instruction, recordEffect, skillName,
+  clearWildEffect, confirmationSeats, instruction, recordEffect, skillName, stealSkillCard,
   tickDiscardEffects, tickEndEffects, tickSkipEffects, tickStartEffects,
 } from './effects.ts'
 import { requireRule } from './errors.ts'
-import { hasOverflow, seatName, stepSeat, writeLog } from './model.ts'
-import type { DeclaredSkill, GameConfirmation, GameContext, GameState, PendingSkill } from './model.ts'
-import { counterOptions, declareSkill, isStillLegal, policyFor, validateCounter } from './policy.ts'
+import { effectsOf, keyOf, mustDiscard, seatName, stepSeat, writeLog } from './model.ts'
+import type { Carryover, DeclaredSkill, GameContext, GameState } from './model.ts'
+import { counterOptions, declareSkill, eligibleSeats, isInstant, policyFor, resolveChain, validateCounter } from './policy.ts'
 
-export function startGame(settings: RoomSettings, ctx: GameContext, dealer: Seat = 0): GameState {
+function pickOmen(settings: RoomSettings, random: () => number): OmenId | null {
+  if (!settings.omens) return null
+  return settings.fixedOmen ?? omenIds[Math.floor(random() * omenIds.length)]!
+}
+
+// 天象改的是本局实际生效的设置。
+function applyOmen(settings: RoomSettings, omen: OmenId | null): RoomSettings {
+  const effective = { ...structuredClone(settings), claimBonus: settings.claimBonus ?? 1 }
+  switch (omen) {
+    case 'harvest': effective.initialCards += 2; break
+    case 'famine': Object.assign(effective, { initialCards: 4, kongBonus: 0, claimBonus: 0, bonusEveryRounds: 0 }); break
+    case 'carnival': effective.handLimit = 6; break
+    case 'silence': effective.activeLimit = 1; break
+    case 'rush': effective.counterSeconds = Math.min(effective.counterSeconds, 5); break
+  }
+  return effective
+}
+
+export function startGame(settings: RoomSettings, ctx: GameContext, dealer: Seat = 0, carry?: Carryover): GameState {
   requireRule(roomSettingsSchema.safeParse(settings).success, 'INVALID_SETTINGS', '对局设置无效')
   const id = ctx.id()
+  const omen = pickOmen(settings, ctx.random)
+  const effective = applyOmen(settings, omen)
+  const counts = seats.map((seat) => Math.max(0, effective.initialCards + (carry?.nextBonus[seat] ?? 0)))
+  const order = omen === 'shuffle_seats' ? shuffleCards([...seats], ctx.random) : [...seats]
   const game: GameState = {
-    ...makeDeckState(settings.pool, id, seats.length, settings.initialCards, ctx.random),
+    ...makeDeckState(effective.pool, id, seats.length, counts, ctx.random, carry?.kept ?? []),
     id,
     catalogVersion: CARD_CATALOG_VERSION,
-    settings: structuredClone(settings),
+    settings: effective,
+    omen,
+    order,
     status: 'playing',
     currentSeat: dealer,
-    direction: 1,
+    direction: omen === 'reverse' ? -1 : 1,
     phase: 'before_draw',
     drewTile: false,
     turn: 1,
     rounds: 0,
     completedTurns: 0,
     lastRoundTurn: 0,
-    claimedTurn: false,
-    turnHasEvents: false,
-    replaySeat: null,
     kongEvents: [],
     drawCredits: [0, 0, 0, 0],
+    discardDue: [0, 0, 0, 0],
     activeUsed: 0,
-    offTurnUsed: [],
     lastSkillId: null,
     pending: null,
     confirmation: null,
+    queue: [],
     effects: [],
+    extraTurn: null,
     logs: [],
     winner: null,
+    result: null,
   }
-  writeLog(game, ctx, `本局开始，每人领到 ${settings.initialCards} 张技能牌。`)
+  const omenName = omen ? `天象「${omenLabel(omen)}」，` : ''
+  const extra = counts.some((count) => count !== effective.initialCards)
+    ? `起手张数：${seats.map((seat) => `${seatName(seat)} ${game.hands[seat]!.length}`).join('、')}。`
+    : `每人领到 ${effective.initialCards} 张技能牌。`
+  writeLog(game, ctx, `本局开始，${omenName}${extra}`)
   return game
 }
 
-function endGame(game: GameState, winner: Seat | null, ctx: GameContext) {
+const omenLabels: Record<OmenId, string> = {
+  blood_moon: '血月', harvest: '丰年', famine: '饥荒', storm: '雷暴', reverse: '逆流', shuffle_seats: '换防',
+  mirror: '明镜', carnival: '狂欢', silence: '寂静', rush: '急速', mercy: '慈悲', greed: '贪婪',
+}
+const omenLabel = (omen: OmenId) => omenLabels[omen]
+
+function settleResult(game: GameState, winner: Seat | null, reportedDealIn: Seat | null): GameResult {
+  let dealtIn = reportedDealIn
+  const scapegoat = effectsOf(game, 'transfer-deal-in').find((effect) => effect.source === dealtIn)
+  if (dealtIn !== null && scapegoat) dealtIn = scapegoat.targets[0]!
+  const coWinners = new Set<Seat>()
+  const coLosers = new Set<Seat>()
+  for (const alliance of effectsOf(game, 'form-alliance')) {
+    const pair = [alliance.source, alliance.targets[0]!]
+    for (const [member, partner] of [pair, [...pair].reverse()] as [Seat, Seat][]) {
+      if (winner === member && partner !== winner) coWinners.add(partner)
+      if (dealtIn === member && partner !== dealtIn) coLosers.add(partner)
+    }
+  }
+  const nextBonus = [0, 0, 0, 0]
+  if (dealtIn !== null) nextBonus[dealtIn]! += game.omen === 'mercy' ? 2 : 1
+  if (winner !== null && game.omen === 'greed') nextBonus[winner]! += 2
+  for (const effect of effectsOf(game, 'save-for-next')) nextBonus[effect.source]! += 2
+  for (const effect of effectsOf(game, 'predict-winner')) {
+    const predicted = effect.targets[0]!
+    const self = predicted === effect.source
+    if (winner === predicted) nextBonus[effect.source]! += self ? 3 : 2
+    else if (self) nextBonus[effect.source]! -= 1
+  }
+  const kept: (string | null)[] = [null, null, null, null]
+  for (const effect of effectsOf(game, 'keep-one-card')) {
+    const hand = game.hands[effect.source]!
+    const card = hand.find((item) => item.instanceId === effect.keepCardId) ?? hand[0]
+    kept[effect.source] = card?.skillId ?? null
+  }
+  return { winner, dealtIn, coWinners: [...coWinners], coLosers: [...coLosers], nextBonus, kept }
+}
+
+function endGame(game: GameState, winner: Seat | null, dealtIn: Seat | null, ctx: GameContext) {
+  const result = settleResult(game, winner, dealtIn)
   game.status = 'finished'
   game.winner = winner
+  game.result = result
   game.effects = []
+  game.queue = []
+  game.pending = null
   game.confirmation = null
-  writeLog(game, ctx, winner === null ? '本局流局。' : `${seatName(winner)}获胜，本局结束。`)
+  const parts = [winner === null ? '本局流局' : `${seatName(winner)}胡牌`]
+  if (result.coWinners.length) parts.push(`盟友${result.coWinners.map(seatName).join('、')}同算赢`)
+  if (result.dealtIn !== null) parts.push(`${seatName(result.dealtIn)}点炮${result.dealtIn !== dealtIn ? '（背锅）' : ''}`)
+  if (result.coLosers.length) parts.push(`${result.coLosers.map(seatName).join('、')}连带算输`)
+  writeLog(game, ctx, `${parts.join('，')}。本局结束。`)
 }
 
 function heldCard(game: GameState, actor: Seat, cardInstanceId: string) {
@@ -64,181 +138,119 @@ function removeCard(game: GameState, actor: Seat, card: CardInstance) {
   game.hands[actor] = game.hands[actor]!.filter((item) => item.instanceId !== card.instanceId)
 }
 
-function consumeCard(game: GameState, actor: Seat, card: CardInstance) {
-  removeCard(game, actor, card)
-  game.discardPile.push(card)
-}
-
-function beginEffect(game: GameState, skill: DeclaredSkill, ctx: GameContext, resume: DeclaredSkill | null = null) {
-  if (skill.effectiveSkillId === '38') {
-    game.lastSkillId = skill.card.skillId
-    writeLog(game, ctx, `${seatName(skill.actor)}的「天胡降临」结算成功。`)
-    endGame(game, skill.actor, ctx)
-    return
-  }
-  const win = skill.effectiveSkillId === '40' && skill.options.choice === 'wild_win'
-  game.status = 'confirming'
-  game.confirmation = {
-    id: ctx.id(), actor: skill.actor, skill, resume, kind: win ? 'win' : 'effect',
-    instruction: instruction(game, skill), remainingSeats: win ? [skill.actor] : confirmationSeats(skill),
-  }
-}
-
 function returnToPlay(game: GameState) {
   game.status = 'playing'
   game.confirmation = null
 }
 
-function recheck(
-  game: GameState, skill: DeclaredSkill, remainingSeats: Seat[], detail: string, ctx: GameContext,
-) {
-  game.status = 'confirming'
-  game.confirmation = {
-    id: ctx.id(), actor: skill.actor, kind: 'recheck', skill, resume: null,
-    instruction: detail, remainingSeats,
-  }
+function rememberSkill(game: GameState, skill: DeclaredSkill) {
+  if (keyOf(skill.effectiveSkillId) !== 'cancel-and-redraw') game.lastSkillId = skill.effectiveSkillId
 }
 
-function recheckRetargeting(game: GameState, skill: DeclaredSkill, ctx: GameContext) {
-  recheck(game, skill, confirmationSeats(skill),
-    `请先核对新目标的线下条件。全员确认后再执行：${instruction(game, skill)}`, ctx)
-}
-
-function priority(game: GameState, pending: PendingSkill, seat: Seat) {
-  const distance = ((seat - pending.actor) * game.direction + seats.length) % seats.length
-  return pending.targets.includes(seat) ? distance : seats.length + distance
-}
-
-function settleCounter(game: GameState, ctx: GameContext) {
-  const pending = game.pending!
-  const ordered = [...pending.eligible].sort((a, b) => priority(game, pending, a) - priority(game, pending, b))
-  const defender = ordered.find((seat) => pending.responses[seat]?.type === 'counter')
-  game.pending = null
-  game.discardPile.push(pending.card)
-  returnToPlay(game)
-  if (defender === undefined) {
-    beginEffect(game, pending, ctx)
+function beginEffect(game: GameState, skill: DeclaredSkill, ctx: GameContext) {
+  if (isInstant(skill.effectiveSkillId)) {
+    recordEffect(game, skill, ctx)
+    rememberSkill(game, skill)
+    writeLog(game, ctx, `「${skillName(skill)}」生效：${instruction(skill)}`)
     return
   }
-
-  const action = pending.responses[defender]!
-  if (action.type !== 'counter') throw new Error('Expected a submitted counter')
-  const { card, insert, option } = validateCounter(game, pending, defender, action)
-  consumeCard(game, defender, card)
-  writeLog(game, ctx, `${seatName(defender)}以「${getCard(card.skillId)!.name}」反制「${skillName(pending)}」。`)
-  switch (card.skillId) {
-    case '25': {
-      if (!policyFor(pending).split || pending.targets.length === 1) return
-      const targets = pending.targets.filter((seat) => seat !== defender)
-      beginEffect(game, { ...pending, targets }, ctx)
-      break
-    }
-    case '26':
-      recheckRetargeting(game, { ...pending, actor: defender, targets: [pending.actor] }, ctx)
-      break
-    case '27':
-    case '28':
-    case '30':
-      recheckRetargeting(game, { ...pending, targets: [action.target ?? option.validTargets[0]!] }, ctx)
-      break
-    case '29':
-      break
-    case '31':
-      consumeCard(game, defender, insert!.card)
-      beginEffect(game, insert!, ctx, pending)
-      break
-    case '37':
-      beginEffect(game, {
-        actor: defender, card, effectiveSkillId: '37', targets: seats.filter((seat) => seat !== defender),
-        options: { conditionsConfirmed: true },
-      }, ctx)
-      break
+  game.status = 'confirming'
+  game.confirmation = {
+    id: ctx.id(), actor: skill.actor, skill, kind: 'effect',
+    instruction: instruction(skill), remainingSeats: confirmationSeats(skill),
   }
+}
+
+function processQueue(game: GameState, ctx: GameContext) {
+  while (game.status === 'playing' && game.queue.length) beginEffect(game, game.queue.shift()!, ctx)
+}
+
+function settle(game: GameState, ctx: GameContext) {
+  const pending = game.pending!
+  game.pending = null
+  game.status = 'playing'
+  game.discardPile.push(pending.card, ...pending.chain.map((link) => link.card))
+  const state = resolveChain(pending)
+  if (state.live) {
+    const skill: DeclaredSkill = { ...pending, actor: state.actor, targets: state.targets }
+    game.queue.push(skill)
+    const [target] = state.targets
+    const rule = policyFor(skill.effectiveSkillId).target
+    const mirrored = state.targets.length === 1 && target !== state.actor && (rule === 'opponent' || rule === 'any')
+      && effectsOf(game, 'mirror-skills').some((effect) => effect.source === target)
+    if (mirrored) {
+      writeLog(game, ctx, `${seatName(target!)}的镜像生效，${seatName(state.actor)}也要承受「${skillName(skill)}」。`)
+      game.queue.push({ ...skill, actor: target!, targets: [state.actor] })
+    }
+  } else {
+    writeLog(game, ctx, `「${skillName(pending)}」被反制，没有生效。`)
+  }
+  for (const link of state.active) {
+    if (keyOf(link.card.skillId) !== 'cancel-and-redraw') continue
+    game.queue.push({
+      card: link.card, effectiveSkillId: link.card.skillId, actor: link.seat,
+      targets: seats.filter((seat) => seat !== link.seat), options: { conditionsConfirmed: true },
+    })
+  }
+  processQueue(game, ctx)
+}
+
+function closeIfSettled(game: GameState, ctx: GameContext) {
+  const pending = game.pending!
+  if (eligibleSeats(game, pending).every((seat) => pending.passed.includes(seat))) settle(game, ctx)
 }
 
 function play(game: GameState, actor: Seat, action: Extract<GameAction, { type: 'play' }>, ctx: GameContext) {
   const card = heldCard(game, actor, action.cardInstanceId)
   const skill = declareSkill(game, actor, card, action.options)
-  if (actor === game.currentSeat) {
-    requireRule(game.activeUsed < game.settings.activeLimit, 'ACTIVE_LIMIT', '本回合主动技能次数已用完')
+  const policy = policyFor(skill.effectiveSkillId)
+  if (actor === game.currentSeat && policy.timing !== 'anytime') {
+    const limit = game.settings.activeLimit
+    requireRule(limit === 0 || game.activeUsed < limit, 'ACTIVE_LIMIT', '本回合主动技能次数已用完')
     game.activeUsed++
-  } else {
-    requireRule(!game.offTurnUsed.includes(actor), 'ACTIVE_LIMIT', '这个回合已使用过特殊时机技能')
-    game.offTurnUsed.push(actor)
   }
-  game.turnHasEvents = true
   removeCard(game, actor, card)
+  if (policy.target === 'opponent' || policy.target === 'any') {
+    game.effects = game.effects.filter((effect) => effect.trigger !== 'taunt' || !effect.targets.includes(actor))
+  }
   game.pending = {
-    ...skill,
-    id: ctx.id(),
-    deadline: ctx.now + game.settings.counterSeconds * 1000,
-    eligible: seats.filter((seat) => counterOptions(game, skill, seat).length > 0),
-    responses: {},
+    ...skill, id: ctx.id(), deadline: ctx.now + game.settings.counterSeconds * 1000, chain: [], passed: [],
   }
   game.status = 'countering'
-  writeLog(game, ctx, `${seatName(actor)}声明使用「${skillName(skill)}」。`)
-  if (game.pending.eligible.length === 0) settleCounter(game, ctx)
+  const targets = skill.targets.length && skill.targets[0] !== actor ? `，目标${skill.targets.map(seatName).join('、')}` : ''
+  writeLog(game, ctx, `${seatName(actor)}使用「${skillName(skill)}」${targets}。`)
+  closeIfSettled(game, ctx)
 }
 
 function respond(
-  game: GameState,
-  seat: Seat,
-  action: Extract<GameAction, { type: 'counter' | 'pass' }>,
-  ctx: GameContext,
+  game: GameState, seat: Seat, action: Extract<GameAction, { type: 'counter' | 'pass' }>, ctx: GameContext,
 ) {
   const { pending } = game
   requireRule(pending && pending.id === action.pendingId, 'NO_PENDING_SKILL', '此反制窗口已关闭或已经更换')
   requireRule(ctx.now < pending.deadline, 'COUNTER_EXPIRED', '反制时间已结束')
-  requireRule(pending.eligible.includes(seat), 'INELIGIBLE_COUNTER', '你没有可用于本次反制的技能牌')
-  requireRule(!pending.responses[seat], 'ALREADY_RESPONDED', '你已提交本次反制响应')
-  if (action.type === 'counter') validateCounter(game, pending, seat, action)
-  pending.responses[seat] = action
-  if (pending.eligible.every((player) => pending.responses[player])) settleCounter(game, ctx)
-}
-
-function continueAfterPreempt(game: GameState, confirmation: GameConfirmation, ctx: GameContext) {
-  const { resume } = confirmation
-  if (!resume) return
-  if (!isStillLegal(game, resume)) {
-    writeLog(game, ctx, `「${skillName(resume)}」在抢先技能结算后已不符合使用条件，取消。`)
-    return
+  requireRule(eligibleSeats(game, pending).includes(seat), 'INELIGIBLE_COUNTER', '你没有可用于本次反制的技能牌')
+  if (action.type === 'pass') {
+    requireRule(!pending.passed.includes(seat), 'ALREADY_RESPONDED', '你已经选择了不反制')
+    pending.passed.push(seat)
+  } else {
+    const link = validateCounter(game, pending, seat, action)
+    removeCard(game, seat, link.card)
+    pending.chain.push(link)
+    // 有人接牌就重新开窗，所有人都要重新表态；出牌的人视为已表态。
+    pending.passed = [seat]
+    pending.deadline = ctx.now + game.settings.counterSeconds * 1000
+    const name = getCard(link.card.skillId)!.name
+    const redirect = link.target === undefined ? '' : `，甩给${seatName(link.target)}`
+    writeLog(game, ctx, `${seatName(seat)}打出「${name}」${redirect}（反制第 ${pending.chain.length} 层）。`)
   }
-  recheck(game, resume, [resume.actor],
-    `抢先技能已经结算。请${seatName(resume.actor)}确认「${skillName(resume)}」的线下条件仍然满足。`, ctx)
+  closeIfSettled(game, ctx)
 }
 
-function confirm(
-  game: GameState,
-  actor: Seat,
-  action: Extract<GameAction, { type: 'confirm' }>,
-  ctx: GameContext,
-) {
+function confirm(game: GameState, actor: Seat, action: Extract<GameAction, { type: 'confirm' }>, ctx: GameContext) {
   const { confirmation } = game
   requireRule(confirmation && confirmation.id === action.confirmationId
     && confirmation.remainingSeats.includes(actor), 'NOT_CONFIRMING', '没有需要你确认的结算，或你已确认')
   const { skill } = confirmation
-  if (confirmation.kind === 'recheck') {
-    requireRule(action.approved !== undefined, 'RECHECK_REQUIRED', '请确认原技能条件是否仍然满足')
-    if (action.approved) {
-      confirmation.remainingSeats = confirmation.remainingSeats.filter((seat) => seat !== actor)
-      if (confirmation.remainingSeats.length > 0) return
-    }
-    returnToPlay(game)
-    if (action.approved) beginEffect(game, skill, ctx)
-    else writeLog(game, ctx, `「${skillName(skill)}」的线下条件已改变，取消。`)
-    return
-  }
-  if (confirmation.kind === 'win') {
-    requireRule(action.approved !== undefined, 'WIN_CONFIRMATION_REQUIRED', '请确认是否可以胡牌')
-    if (action.approved) {
-      game.lastSkillId = skill.card.skillId
-      endGame(game, skill.actor, ctx)
-    } else {
-      returnToPlay(game)
-      writeLog(game, ctx, '万物皆可胡未能胡牌，本局继续。')
-    }
-    return
-  }
   if (action.approved === false) {
     if (confirmation.remainingSeats.length < confirmationSeats(skill).length) {
       const report = `${seatName(actor)}报告「${skillName(skill)}」无法继续，其他玩家已确认了部分线下操作。`
@@ -251,18 +263,17 @@ function confirm(
     }
     returnToPlay(game)
     writeLog(game, ctx, `「${skillName(skill)}」线下条件不足，取消执行。`)
-    continueAfterPreempt(game, confirmation, ctx)
+    processQueue(game, ctx)
     return
   }
   if (action.clearWild) clearWildEffect(game, actor)
   confirmation.remainingSeats = confirmation.remainingSeats.filter((seat) => seat !== actor)
   if (confirmation.remainingSeats.length > 0) return
-
   recordEffect(game, skill, ctx)
-  if (skill.effectiveSkillId !== '37') game.lastSkillId = skill.card.skillId
+  rememberSkill(game, skill)
   writeLog(game, ctx, `「${skillName(skill)}」已确认结算。`)
   returnToPlay(game)
-  continueAfterPreempt(game, confirmation, ctx)
+  processQueue(game, ctx)
 }
 
 function resolveDispute(game: GameState, confirmationId: string, ctx: GameContext) {
@@ -271,58 +282,71 @@ function resolveDispute(game: GameState, confirmationId: string, ctx: GameContex
     'NO_DISPUTE', '此结算没有待记录的争议')
   returnToPlay(game)
   writeLog(game, ctx, `房主确认已核对「${skillName(confirmation.skill)}」的线下争议，本局继续。`)
-  continueAfterPreempt(game, confirmation, ctx)
+  processQueue(game, ctx)
 }
 
 function skipNormalSeat(game: GameState, seat: Seat, ctx: GameContext) {
   if (!tickSkipEffects(game, seat)) return false
-  writeLog(game, ctx, `${seatName(seat)}跳过本次正常回合，仍可吃碰杠胡。`)
+  writeLog(game, ctx, `${seatName(seat)}跳过本次正常回合，仍可碰杠胡。`)
   return true
 }
 
+function grantCredits(game: GameState, seat: Seat, count: number, ctx: GameContext, reason: string) {
+  if (count <= 0) return
+  game.drawCredits[seat]! += count
+  writeLog(game, ctx, `${seatName(seat)}${reason}，获得 ${count} 次补牌机会。`)
+}
+
 function advance(game: GameState, action: Extract<GameAction, { type: 'advance' }>, ctx: GameContext) {
-  requireRule(!hasOverflow(game, game.currentSeat), 'HAND_OVER_LIMIT', '当前行动者需要先弃去超出上限的技能牌')
+  requireRule(!mustDiscard(game, game.currentSeat), 'HAND_OVER_LIMIT', '当前行动者需要先弃掉一张技能牌')
   if (game.phase !== 'after_discard') {
-    requireRule(action.nextSeat === undefined && !action.claimed && !action.replacementDraw && !action.replayable,
+    requireRule(action.nextSeat === undefined && !action.claimed && !action.replacementDraw,
       'WRONG_PHASE', '请在完成出牌及响应后设置下一位')
     if (game.phase === 'before_draw') {
       game.phase = 'after_draw'
       game.drewTile = true
-      game.replaySeat = null
       writeLog(game, ctx, `${seatName(game.currentSeat)}已摸牌。`)
     } else {
       game.phase = 'after_discard'
-      if (game.effects.length) game.turnHasEvents = true
       tickDiscardEffects(game)
       writeLog(game, ctx, `${seatName(game.currentSeat)}已完成本次出牌。`)
     }
     return
   }
 
-  requireRule(!action.claimed || action.nextSeat !== undefined, 'INVALID_TARGET', '请选择吃碰杠后的实际行动者')
-  requireRule(!action.replacementDraw || action.claimed, 'WRONG_PHASE', '只有吃碰杠接手时需要单独确认补摸')
+  requireRule(!action.claimed || action.nextSeat !== undefined, 'INVALID_TARGET', '请选择碰杠后的实际行动者')
+  requireRule(!action.replacementDraw || action.claimed, 'WRONG_PHASE', '只有碰杠接手时需要单独确认补摸')
   const previous = game.currentSeat
-  tickEndEffects(game)
+  if (action.claimed && action.nextSeat !== previous) {
+    const claimer = action.nextSeat!
+    grantCredits(game, previous, game.settings.claimBonus, ctx, '的牌被碰杠')
+    for (const effect of effectsOf(game, 'drain-on-claim')) {
+      if (effect.source === previous) stealSkillCard(game, claimer, previous, ctx, '吸血')
+    }
+  }
+  tickEndEffects(game, ctx)
   game.completedTurns++
-  game.replaySeat = action.replayable && !action.claimed && !game.claimedTurn && !game.turnHasEvents
-    && game.effects.length === 0 ? previous : null
-  const autoNext = stepSeat(previous, game.direction)
-  let next = action.nextSeat ?? autoNext
-  if (!action.claimed) {
-    for (let skipped = autoNext; skipped !== next; skipped = stepSeat(skipped, game.direction)) {
+  let next: Seat
+  if (action.claimed) {
+    next = action.nextSeat!
+  } else if (game.extraTurn !== null) {
+    next = game.extraTurn
+    writeLog(game, ctx, `连环令：其他人跳过，${seatName(next)}再走一回合。`)
+  } else {
+    const autoNext = stepSeat(game, previous, game.direction)
+    next = action.nextSeat ?? autoNext
+    for (let skipped = autoNext; skipped !== next; skipped = stepSeat(game, skipped, game.direction)) {
       skipNormalSeat(game, skipped, ctx)
     }
-    while (skipNormalSeat(game, next, ctx)) next = stepSeat(next, game.direction)
+    while (skipNormalSeat(game, next, ctx)) next = stepSeat(game, next, game.direction)
   }
+  game.extraTurn = null
   tickStartEffects(game, next)
   game.currentSeat = next
-  game.claimedTurn = action.claimed ?? false
   game.drewTile = action.replacementDraw ?? false
   game.phase = action.claimed ? 'after_draw' : 'before_draw'
   game.turn++
   game.activeUsed = 0
-  game.offTurnUsed = []
-  game.turnHasEvents = false
   writeLog(game, ctx, `轮到${seatName(next)}。`)
 }
 
@@ -331,90 +355,110 @@ function roundCanBeConfirmed(game: GameState) {
 }
 
 function awardKong(game: GameState, action: Extract<GameAction, { type: 'awardKong' }>, ctx: GameContext) {
-  requireRule(game.settings.kongBonus > 0, 'BONUS_DISABLED', '本局未启用杠牌奖励')
+  const storm = game.omen === 'storm'
+  requireRule(game.settings.kongBonus > 0 || storm, 'BONUS_DISABLED', '本局未启用杠牌奖励')
   const eventId = `${game.turn}:${action.seat}:${action.ordinal ?? 1}`
   requireRule(!game.kongEvents.includes(eventId), 'KONG_ALREADY_AWARDED', '此回合的这次杠牌奖励已发放')
   game.kongEvents.push(eventId)
-  game.drawCredits[action.seat]! += game.settings.kongBonus
-  game.turnHasEvents = true
-  writeLog(game, ctx, `${seatName(action.seat)}获得 ${game.settings.kongBonus} 次杠牌抽卡机会。`)
+  grantCredits(game, action.seat, game.settings.kongBonus, ctx, '杠牌')
+  if (storm) {
+    for (const seat of seats) grantCredits(game, seat, 1, ctx, '因雷暴')
+  }
 }
 
 function completeRound(game: GameState, ctx: GameContext) {
   requireRule(roundCanBeConfirmed(game), 'ROUND_INCOMPLETE', '确认一圈前请先完成四个行动回合')
   game.lastRoundTurn += seats.length
   game.rounds++
-  game.replaySeat = null
   const rate = game.settings.bonusEveryRounds
   if (rate > 0 && game.rounds % rate === 0) {
     game.drawCredits = game.drawCredits.map((credits) => credits + 1)
-    writeLog(game, ctx, `已完成第 ${game.rounds} 圈，每人获得一次抽卡机会。`)
+    writeLog(game, ctx, `已完成第 ${game.rounds} 圈，每人获得一次补牌机会。`)
   } else {
     writeLog(game, ctx, `房主确认完成第 ${game.rounds} 圈。`)
   }
 }
 
+// 满手时照常补牌：先摸 1 张，再自己挑 1 张弃掉。
 function draw(game: GameState, seat: Seat, ctx: GameContext) {
-  requireRule(!hasOverflow(game, seat), 'HAND_OVER_LIMIT', '请先将技能牌弃至持有上限')
-  requireRule(game.drawCredits[seat]! > 0, 'NO_DRAW_CREDIT', '暂时没有可用的抽卡机会')
-  const { state, drawn } = takeCards(game, seat, 1, ctx.random)
-  requireRule(drawn.length > 0, 'NO_CARDS', '牌堆和弃牌区均无技能牌')
+  requireRule(!mustDiscard(game, seat), 'HAND_OVER_LIMIT', '请先弃掉一张技能牌')
+  requireRule(game.drawCredits[seat]! > 0, 'NO_DRAW_CREDIT', '暂时没有可用的补牌机会')
+  const full = game.hands[seat]!.length >= game.settings.handLimit
+  const { state, drawn } = takeCards(game, seat, 1)
+  requireRule(drawn.length > 0, 'NO_CARDS', '本局的技能牌堆已经抽完')
   Object.assign(game, state)
   game.drawCredits[seat]!--
-  game.turnHasEvents = true
-  writeLog(game, ctx, `${seatName(seat)}抽取了一张技能牌。`)
+  if (full) game.discardDue[seat]!++
+  writeLog(game, ctx, `${seatName(seat)}补了一张技能牌${full ? '，手牌已满，需要弃掉一张' : ''}。`)
+}
+
+function discard(game: GameState, seat: Seat, cardInstanceId: string, ctx: GameContext) {
+  Object.assign(game, discardCard(game, seat, cardInstanceId))
+  if (game.discardDue[seat]! > 0) game.discardDue[seat]!--
+  writeLog(game, ctx, `${seatName(seat)}弃掉了一张技能牌。`)
+}
+
+function keepCard(game: GameState, seat: Seat, cardInstanceId: string, ctx: GameContext) {
+  const effect = effectsOf(game, 'keep-one-card').find((item) => item.source === seat)
+  requireRule(effect, 'NO_KEEP_EFFECT', '你没有生效中的「留一手」')
+  const card = heldCard(game, seat, cardInstanceId)
+  effect.keepCardId = card.instanceId
+  writeLog(game, ctx, `${seatName(seat)}选好了要留到下一局的技能牌。`)
+}
+
+function triggerCurse(game: GameState, effectId: string, victim: Seat, ctx: GameContext) {
+  const curse = effectsOf(game, 'curse-tile').find((effect) => effect.id === effectId)
+  requireRule(curse, 'NO_CURSE', '这个诅咒已经结束')
+  requireRule(victim !== curse.source, 'INVALID_TARGET', '诅咒对施放者自己无效')
+  stealSkillCard(game, victim, curse.source, ctx, `${seatName(victim)}打出了被诅咒的「${curse.tile}」`)
 }
 
 export function applyGameAction(previous: GameState, actor: Seat, action: GameAction, ctx: GameContext): GameState {
   requireRule(seats.includes(actor), 'INVALID_SEAT', '座位无效')
   requireRule(previous.status !== 'finished', 'GAME_FINISHED', '本局已经结束')
   const game = structuredClone(previous)
-  if (action.type === 'end' && game.status !== 'countering') {
-    endGame(game, action.winner ?? null, ctx)
-    return game
-  }
-  if (action.type === 'expireWild' && (game.status === 'playing' || game.status === 'confirming')) {
-    requireRule(clearWildEffect(game, actor, action.effectId), 'NO_WILD_EFFECT', '你没有待结束的万能牌效果')
-    game.turnHasEvents = true
-    writeLog(game, ctx, `${seatName(actor)}确认万能牌已打出或换走。`)
-    return game
-  }
-  if (game.status === 'countering' && (action.type === 'counter' || action.type === 'pass')) {
-    respond(game, actor, action, ctx)
-    return game
-  }
-  if (game.status === 'confirming' && action.type === 'confirm') {
-    confirm(game, actor, action, ctx)
-    return game
-  }
-  if (game.status === 'confirming' && action.type === 'resolveDispute') {
-    resolveDispute(game, action.confirmationId, ctx)
-    return game
+  const idle = game.status === 'playing' || game.status === 'confirming'
+  switch (action.type) {
+    case 'end':
+      requireRule(game.status !== 'countering', 'GAME_BUSY', '请等待反制窗口结束')
+      endGame(game, action.winner ?? null, action.dealtIn ?? null, ctx)
+      return game
+    case 'expireWild':
+      requireRule(idle, 'GAME_BUSY', '请等待当前技能结算完成')
+      requireRule(clearWildEffect(game, actor, action.effectId), 'NO_WILD_EFFECT', '你没有待结束的万能牌效果')
+      writeLog(game, ctx, `${seatName(actor)}确认万能牌已打出或换走。`)
+      return game
+    case 'keepCard':
+      requireRule(idle, 'GAME_BUSY', '请等待当前技能结算完成')
+      keepCard(game, actor, action.cardInstanceId, ctx)
+      return game
+    case 'triggerCurse':
+      requireRule(idle, 'GAME_BUSY', '请等待当前技能结算完成')
+      triggerCurse(game, action.effectId, action.seat, ctx)
+      return game
+    case 'counter':
+    case 'pass':
+      requireRule(game.status === 'countering', 'NO_PENDING_SKILL', '当前没有等待反制的技能')
+      respond(game, actor, action, ctx)
+      return game
+    case 'confirm':
+      requireRule(game.status === 'confirming', 'NOT_CONFIRMING', '当前没有需要确认的结算')
+      confirm(game, actor, action, ctx)
+      return game
+    case 'resolveDispute':
+      requireRule(game.status === 'confirming', 'NO_DISPUTE', '此结算没有待记录的争议')
+      resolveDispute(game, action.confirmationId, ctx)
+      return game
   }
   requireRule(game.status === 'playing', 'GAME_BUSY', '请等待当前技能结算完成')
   switch (action.type) {
-    case 'draw':
-      draw(game, actor, ctx)
-      break
-    case 'discard':
-      Object.assign(game, discardCard(game, actor, action.cardInstanceId))
-      game.turnHasEvents = true
-      writeLog(game, ctx, `${seatName(actor)}弃掉了一张技能牌。`)
-      break
-    case 'play':
-      play(game, actor, action, ctx)
-      break
-    case 'advance':
-      advance(game, action, ctx)
-      break
-    case 'awardKong':
-      awardKong(game, action, ctx)
-      break
-    case 'completeRound':
-      completeRound(game, ctx)
-      break
-    default:
-      requireRule(false, 'WRONG_PHASE', '当前没有可以进行的这类操作')
+    case 'draw': draw(game, actor, ctx); break
+    case 'discard': discard(game, actor, action.cardInstanceId, ctx); break
+    case 'play': play(game, actor, action, ctx); break
+    case 'advance': advance(game, action, ctx); break
+    case 'awardKong': awardKong(game, action, ctx); break
+    case 'completeRound': completeRound(game, ctx); break
+    default: requireRule(false, 'WRONG_PHASE', '当前没有可以进行的这类操作')
   }
   return game
 }
@@ -422,12 +466,13 @@ export function applyGameAction(previous: GameState, actor: Seat, action: GameAc
 export function expireCounter(previous: GameState, ctx: GameContext): GameState {
   if (previous.status !== 'countering' || !previous.pending || ctx.now < previous.pending.deadline) return previous
   const game = structuredClone(previous)
-  settleCounter(game, ctx)
+  settle(game, ctx)
   return game
 }
 
 export function projectGame(game: GameState, seat: Seat): GameView {
   const { pending, confirmation } = game
+  const chainState = pending ? resolveChain(pending) : null
   return structuredClone({
     id: game.id,
     status: game.status,
@@ -442,22 +487,29 @@ export function projectGame(game: GameState, seat: Seat): GameView {
     hand: game.hands[seat]!,
     drawCredits: game.drawCredits[seat]!,
     activeUsed: game.currentSeat === seat ? game.activeUsed : 0,
-    mustDiscard: hasOverflow(game, seat),
+    mustDiscard: mustDiscard(game, seat),
     canCompleteRound: game.status === 'playing' && roundCanBeConfirmed(game),
-    canReplay: game.phase === 'before_draw' && game.replaySeat !== null,
     lastSkillId: game.lastSkillId,
-    pending: pending ? {
+    pending: pending && chainState ? {
       id: pending.id, deadline: pending.deadline, actor: pending.actor, skillId: pending.card.skillId,
       effectiveSkillId: pending.effectiveSkillId, targets: pending.targets, options: pending.options,
-      myResponded: Boolean(pending.responses[seat]), counters: counterOptions(game, pending, seat),
+      chain: pending.chain.map(({ seat: by, card, target }) => ({ seat: by, skillId: card.skillId, target })),
+      effectiveActor: chainState.actor, effectiveTargets: chainState.live ? chainState.targets : [],
+      myResponded: pending.passed.includes(seat), counters: counterOptions(game, pending, seat),
     } : null,
     confirmation: confirmation ? {
       id: confirmation.id, kind: confirmation.kind, actor: confirmation.actor,
       instruction: confirmation.instruction, remainingSeats: confirmation.remainingSeats,
     } : null,
-    effects: game.effects.map(({ id, description, remaining, skillId, source, targets }) =>
-      ({ id, description, remaining, skillId, source, targets })),
+    effects: game.effects.map(({ id, description, remaining, skillId, source, targets, tile, suit, keepCardId }) =>
+      ({ id, description, remaining, skillId, source, targets, tile, suit, keepCardId: source === seat ? keepCardId : undefined })),
     logs: game.logs,
     winner: game.winner,
+    order: game.order,
+    omen: game.omen,
+    handLimit: game.settings.handLimit,
+    activeLimit: game.settings.activeLimit,
+    result: game.result,
+    revealedHands: game.omen === 'mirror' || game.status === 'finished' ? game.hands : null,
   })
 }

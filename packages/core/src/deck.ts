@@ -38,19 +38,31 @@ export function shuffleCards<T>(cards: readonly T[], random: () => number): T[] 
   return shuffled
 }
 
+// initialCards 可以是统一张数，也可以按座位给出（下局奖励会让各人起手张数不同）。
+// kept 是上一局"留一手"保留下来的技能编号，会从新牌堆里取出对应的一张。
 export function makeDeckState(
   pool: PoolConfig,
   deckId: string,
   playerCount: number,
-  initialCards: number,
+  initialCards: number | readonly number[],
   random = Math.random,
+  kept: readonly (string | null)[] = [],
 ): DeckState {
-  assertPoolCanDeal(pool, playerCount, initialCards)
+  const counts = Array.from({ length: playerCount }, (_, seat) =>
+    Math.max(0, typeof initialCards === 'number' ? initialCards : initialCards[seat] ?? 0))
+  assertPoolCanDeal(pool, playerCount, Math.min(...counts))
   const deck = shuffleCards(cards.flatMap((card) => Array.from({ length: copiesInPool(pool, card) },
     (_, index) => ({ skillId: card.id, instanceId: `${deckId}:${card.id}:${index + 1}` }))), random)
   const hands = Array.from({ length: playerCount }, () => [] as CardInstance[])
-  for (let round = 0; round < initialCards; round++) {
-    for (const hand of hands) hand.push(deck.shift()!)
+  kept.forEach((skillId, seat) => {
+    if (!skillId || !hands[seat]) return
+    const index = deck.findIndex((card) => card.skillId === skillId)
+    hands[seat].push(index === -1 ? { skillId, instanceId: `${deckId}:${skillId}:kept:${seat}` } : deck.splice(index, 1)[0]!)
+  })
+  for (let round = 0; round < Math.max(...counts); round++) {
+    hands.forEach((hand, seat) => {
+      if (round < counts[seat]! && deck.length) hand.push(deck.shift()!)
+    })
   }
   return { deck, hands, discardPile: [] }
 }
@@ -61,22 +73,15 @@ function handAt(state: DeckState, handIndex: number) {
   return hand
 }
 
-export function takeCards(state: DeckState, handIndex: number, count: number, random = Math.random) {
+// 一局只用一副牌：牌堆抽完就没有了，弃牌不会洗回。
+export function takeCards(state: DeckState, handIndex: number, count: number) {
   const hand = handAt(state, handIndex)
   requireRule(Number.isInteger(count) && count >= 0, 'INVALID_COUNT', '抽牌数无效')
   const drawn = state.deck.slice(0, count)
-  let deck = state.deck.slice(drawn.length)
-  let discardPile = state.discardPile
-  if (drawn.length < count && discardPile.length) {
-    const recycled = shuffleCards(discardPile, random)
-    drawn.push(...recycled.splice(0, count - drawn.length))
-    deck = recycled
-    discardPile = []
-  }
   if (!drawn.length) return { state, drawn }
   const hands = [...state.hands]
   hands[handIndex] = [...hand, ...drawn]
-  return { state: { deck, hands, discardPile }, drawn }
+  return { state: { deck: state.deck.slice(drawn.length), hands, discardPile: state.discardPile }, drawn }
 }
 
 export function discardCard(state: DeckState, handIndex: number, instanceId: string): DeckState {
