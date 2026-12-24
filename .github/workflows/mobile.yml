@@ -59,7 +59,7 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
           docker run -d --name mobile-db -p 127.0.0.1:5432:5432 \
             -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=skill_mahjong_test postgres:17
-          pnpm -w install --frozen-lockfile
+          pnpm --dir ../.. install --frozen-lockfile
           for i in {1..30}; do
             docker exec mobile-db pg_isready -h 127.0.0.1 -U test -d skill_mahjong_test && break
             sleep 1
