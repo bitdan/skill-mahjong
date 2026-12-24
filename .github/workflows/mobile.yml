@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: mobile-${{ github.ref }}
+  group: mobile-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             platform: android
             artifact: androidApp/build/outputs/apk/debug/androidApp-debug.apk
           - os: macos-15
@@ -33,15 +33,15 @@ jobs:
       run:
         working-directory: apps/mobile
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.4.1'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '24'
       - name: Check card catalog
@@ -56,7 +56,7 @@ jobs:
           DATABASE_URL: postgresql://test:test@127.0.0.1:5432/skill_mahjong_test
           MOBILE_TEST_URL: http://127.0.0.1:3000
         run: |
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
           docker run -d --name mobile-db -p 127.0.0.1:5432:5432 \
             -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=skill_mahjong_test postgres:17
           pnpm -w install --frozen-lockfile
