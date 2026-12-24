@@ -1,0 +1,32 @@
+name: SkillMahjong
+options:
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  SkillMahjong:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: host.linger.mahjong
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: 技能麻将
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        SWIFT_VERSION: "5.0"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        FRAMEWORK_SEARCH_PATHS: "$(inherited) $(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)"
+        OTHER_LDFLAGS: "$(inherited) -framework MahjongKit -lsqlite3"
+    preBuildScripts:
+      - name: Build MahjongKit
+        basedOnDependencyAnalysis: false
+        script: |
+          set -e
+          cd "$SRCROOT/.."
+          gradle :shared:embedAndSignAppleFrameworkForXcode
+schemes:
+  SkillMahjong:
+    build:
+      targets:
+        SkillMahjong: all

@@ -1,0 +1,35 @@
+plugins {
+    id 'org.jetbrains.kotlin.multiplatform'
+    id 'com.android.kotlin.multiplatform.library'
+    id 'org.jetbrains.kotlin.plugin.serialization'
+}
+kotlin {
+    android {
+        namespace = 'host.linger.mahjong.shared'
+        compileSdk = 36
+        minSdk = 26
+    }
+    jvm()
+    [iosArm64(), iosSimulatorArm64(), iosX64()].each { target ->
+        target.binaries.framework {
+            baseName = 'MahjongKit'
+            isStatic = true
+        }
+    }
+    sourceSets {
+        commonMain.dependencies {
+            implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2'
+            implementation 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0'
+            implementation 'io.ktor:ktor-client-core:3.3.2'
+            implementation 'io.ktor:ktor-client-websockets:3.3.2'
+        }
+        androidMain.dependencies {
+            implementation 'io.ktor:ktor-client-okhttp:3.3.2'
+            implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
+        }
+        iosMain.dependencies { implementation 'io.ktor:ktor-client-darwin:3.3.2' }
+        jvmMain.dependencies { implementation 'io.ktor:ktor-client-okhttp:3.3.2' }
+        commonTest.dependencies { implementation 'org.jetbrains.kotlin:kotlin-test:2.2.21' }
+        jvmTest.dependencies { implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2' }
+    }
+}

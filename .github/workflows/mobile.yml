@@ -1,0 +1,88 @@
+name: Mobile
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/kmp-mobile, main]
+    paths:
+      - apps/mobile/**
+      - packages/cards/src/index.ts
+      - .github/workflows/mobile.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: android
+            artifact: androidApp/build/outputs/apk/debug/androidApp-debug.apk
+          - os: macos-15
+            platform: ios-simulator
+            artifact: SkillMahjong-simulator.zip
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: apps/mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.4.1'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check card catalog
+        run: |
+          node catalog.mjs
+          git diff --exit-code -- shared/src/commonMain/kotlin/Catalog.kt
+      - uses: pnpm/action-setup@v4
+        if: matrix.platform == 'android'
+      - name: Run shared tests and build debug APK
+        if: matrix.platform == 'android'
+        env:
+          DATABASE_URL: postgresql://test:test@127.0.0.1:5432/skill_mahjong_test
+          MOBILE_TEST_URL: http://127.0.0.1:3000
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          docker run -d --name mobile-db -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=skill_mahjong_test postgres:17
+          pnpm -w install --frozen-lockfile
+          for i in {1..30}; do
+            docker exec mobile-db pg_isready -h 127.0.0.1 -U test -d skill_mahjong_test && break
+            sleep 1
+          done
+          pnpm -w db:migrate
+          node ../server/src/main.ts &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          curl --retry 15 --retry-connrefused --retry-delay 1 -fsS "$MOBILE_TEST_URL/api/health"
+          gradle :shared:jvmTest :androidApp:assembleDebug --stacktrace
+      - name: Build SwiftUI app for simulator
+        if: matrix.platform == 'ios-simulator'
+        working-directory: apps/mobile/iosApp
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project SkillMahjong.xcodeproj -scheme SkillMahjong \
+            -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
+          ditto -c -k --keepParent build/Build/Products/Debug-iphonesimulator/SkillMahjong.app ../SkillMahjong-simulator.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: skill-mahjong-${{ matrix.platform }}
+          path: apps/mobile/${{ matrix.artifact }}
+          if-no-files-found: error
+          retention-days: 14
