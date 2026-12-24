@@ -2,7 +2,7 @@ name: Mobile
 on:
   workflow_dispatch:
   push:
-    branches: [feat/kmp-mobile, main]
+    branches: [feat/kmp-mobile, main, 'release/android-*']
     paths:
       - apps/mobile/**
       - packages/cards/src/index.ts
@@ -22,8 +22,8 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
-            platform: android
-            artifact: androidApp/build/outputs/apk/debug/androidApp-debug.apk
+            platform: android-release-unsigned
+            artifact: androidApp/build/outputs/apk/release/androidApp-release-unsigned.apk
           - os: macos-15
             platform: ios-simulator
             artifact: SkillMahjong-simulator.zip
@@ -49,9 +49,9 @@ jobs:
           node catalog.mjs
           git diff --exit-code -- shared/src/commonMain/kotlin/Catalog.kt
       - uses: pnpm/action-setup@v4
-        if: matrix.platform == 'android'
-      - name: Run shared tests and build debug APK
-        if: matrix.platform == 'android'
+        if: runner.os == 'Linux'
+      - name: Run shared tests and build unsigned release APK
+        if: runner.os == 'Linux'
         env:
           DATABASE_URL: postgresql://test:test@127.0.0.1:5432/skill_mahjong_test
           MOBILE_TEST_URL: http://127.0.0.1:3000
@@ -69,7 +69,7 @@ jobs:
           server=$!
           trap 'kill "$server" || true' EXIT
           curl --retry 15 --retry-connrefused --retry-delay 1 -fsS "$MOBILE_TEST_URL/api/health"
-          gradle :shared:jvmTest :androidApp:assembleDebug --stacktrace
+          gradle :shared:jvmTest :androidApp:assembleRelease --stacktrace
       - name: Build SwiftUI app for simulator
         if: matrix.platform == 'ios-simulator'
         working-directory: apps/mobile/iosApp
